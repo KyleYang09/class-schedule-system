@@ -1,14 +1,25 @@
 from datetime import time
 from io import StringIO
 
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
-from .models import ClassGroup, Course, Period, Room, Slot, Teacher
+from .models import ClassGroup, Course, Period, Profile, Room, Slot, Teacher
 from .views import build_grid, fits_vertically, period_rows, text_length
+
+
+def login_student(client, class_group=None):
+    """「我的課表」只開放給已完成身分設定的學生；class_group=None 等同選「我不在列表中」。"""
+    user = get_user_model().objects.create_user(
+        username='student', email='student@example.com', password='unused-password'
+    )
+    Profile.objects.create(user=user, role=Profile.Role.STUDENT, class_group=class_group)
+    client.force_login(user)
+    return user
 
 
 class ScheduleData(TestCase):
@@ -231,9 +242,24 @@ class PageTests(ScheduleData):
         self.slot(self.other, 2, self.p2, self.room_b)
 
     def test_home_is_my_timetable(self):
+        login_student(self.client, self.class_a)
         response = self.client.get('/')
         self.assertEqual(response.status_code, 200)
         self.assertTemplateUsed(response, 'schedule/my_timetable.html')
+
+    def test_home_requires_login(self):
+        response = self.client.get('/')
+        self.assertRedirects(
+            response, f"{reverse('account_login')}?next=/", fetch_redirect_response=False
+        )
+
+    def test_home_sends_user_without_profile_to_onboarding(self):
+        user = get_user_model().objects.create_user(
+            username='newcomer', email='newcomer@example.com', password='unused-password'
+        )
+        self.client.force_login(user)
+        response = self.client.get('/')
+        self.assertRedirects(response, reverse('onboarding'), fetch_redirect_response=False)
 
     def test_old_my_url_redirects_to_home(self):
         response = self.client.get('/my/')
@@ -272,11 +298,13 @@ class PageTests(ScheduleData):
         self.assertEqual(self.client.get('/no-such-page/').status_code, 404)
 
     def test_my_timetable_exposes_all_courses_to_the_script(self):
+        login_student(self.client, self.class_a)
         response = self.client.get('/')
         names = {course['name'] for course in response.context['data']['courses']}
         self.assertEqual(names, {'程式設計', '資料結構'})
 
     def test_my_timetable_course_lists_its_slots(self):
+        login_student(self.client, self.class_a)
         response = self.client.get('/')
         course = next(c for c in response.context['data']['courses'] if c['name'] == '程式設計')
         self.assertEqual(
@@ -284,6 +312,7 @@ class PageTests(ScheduleData):
         )
 
     def test_my_timetable_exposes_period_times(self):
+        login_student(self.client, self.class_a)
         response = self.client.get('/')
         first = response.context['data']['periods'][0]
         self.assertEqual((first['start'], first['end']), ('08:15', '09:05'))
@@ -294,6 +323,7 @@ class PageTests(ScheduleData):
         self.assertNotContains(response, '<a href="/" aria-current="page">')
 
     def test_nav_links_point_to_expected_urls(self):
+        login_student(self.client, self.class_a)
         response = self.client.get('/')
         for name in ('my_timetable', 'class_index', 'teacher_index'):
             self.assertContains(response, f'href="{reverse(name)}"')
@@ -301,6 +331,7 @@ class PageTests(ScheduleData):
 
 class EmptyDatabaseTests(TestCase):
     def test_pages_do_not_crash_without_data(self):
+        login_student(self.client)
         for url in ('/', '/classes/', '/teachers/'):
             with self.subTest(url=url):
                 self.assertEqual(self.client.get(url).status_code, 200)
@@ -313,9 +344,10 @@ class SeedCommandTests(TestCase):
 
     def test_creates_demo_data(self):
         self.run_seed()
-        self.assertEqual(ClassGroup.objects.count(), 6)
-        self.assertEqual(Teacher.objects.count(), 10)
-        self.assertEqual(Course.objects.count(), 30)
+        # 6 個示範班級各 5 門課，加上資管三甲的 11 門課與 9 位授課教師
+        self.assertEqual(ClassGroup.objects.count(), 7)
+        self.assertEqual(Teacher.objects.count(), 19)
+        self.assertEqual(Course.objects.count(), 41)
         self.assertTrue(Period.objects.filter(code='1', start_time=time(8, 15)).exists())
 
     def test_can_be_run_twice_without_duplicates(self):
