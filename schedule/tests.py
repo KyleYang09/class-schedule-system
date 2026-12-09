@@ -1,11 +1,13 @@
 from datetime import time
 from io import StringIO
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
+from dotenv import dotenv_values
 
 from .models import ClassGroup, Course, Period, Room, Slot, Teacher
 from .views import build_grid, fits_vertically, period_rows, text_length
@@ -338,3 +340,10 @@ class SeedCommandTests(TestCase):
 
         with self.assertRaises(CommandError):
             self.run_seed()
+
+
+class EnvExampleTests(SimpleTestCase):
+    def test_env_example_turns_on_smtp(self):
+        values = dotenv_values(settings.BASE_DIR / '.env.example')
+        self.assertEqual(values.get('EMAIL_HOST'), 'smtp.gmail.com')
+        self.assertEqual(values.get('EMAIL_PORT'), '587')
