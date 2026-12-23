@@ -77,10 +77,8 @@ def _period_number(label):
 
 
 def _grid_entries(cell):
-    head, *entries = re.split(r'(?=<a )', cell)
-    if _text(head):
-        raise PageFormatError(f'看不懂課表內容：{_text(head)}')
-    for entry in entries:
+    # 第一段是連結前的文字，例如「共同空堂」「課外活動」，不是課程
+    for entry in re.split(r'(?=<a )', cell)[1:]:
         match = re.match(
             r'''<a href="javascript:ConnectCos_Short\('\d+','\d','[^']*','([^']*)'.*?</a>\s*<br\s*/?>(.*)''', entry, re.S
         )

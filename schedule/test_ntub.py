@@ -104,9 +104,13 @@ class ParseTests(SimpleTestCase):
             ('15', 1, 2, '王小明'), ('4', 5, 10, '李小華'), ('5', 5, 10, '林?'), ('6', 7, 12, ''),
         }))
 
-    def test_unknown_grid_content_raises(self):
+    def test_grid_labels_are_not_courses(self):
+        page = grid_page({'第八節': {1: '共同空堂<br>' + grid_entry('4', '英文', '李小華', '育301'), 3: '課外活動'}})
+        self.assertEqual(parse_class_grid(page)[1], {('4', 1, 8, '李小華')})
+
+    def test_unknown_grid_link_raises(self):
         with self.assertRaises(PageFormatError):
-            parse_class_grid(grid_page({'第一節': {1: '停課'}}))
+            parse_class_grid(grid_page({'第一節': {1: '<a href="/course/15">導論</a><br>王小明'}}))
 
 
 def raw(name='資訊管理導論', serial='15', slots=((1, 2),), teachers=(('1234', '王小明'),), **fields):
