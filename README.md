@@ -25,7 +25,7 @@ Django 專案：班級與教師課表查詢、我的課表、Email 與 LINE 登�
 
 金鑰與密碼**絕對不要**寫進程式碼或提交到 Git。每個人請各自申請自己的 Gmail 應用程式密碼，不要共用。`.env` 內含密碼，必須列入 `.gitignore`，不要提交、不要貼到聊天或截圖。
 
-本 README 的指令用於本機開發。專案目前預設 `DEBUG=1`，內建的 `SECRET_KEY` 也只是開發用；不要直接以這些預設值公開部署。
+本 README 的指令用於本機開發。專案目前預設 `DEBUG=1`，內建的 `SECRET_KEY` 也只是開發用；不要直接以這些預設值公開部署。部署到正式網域請看「[部署到 Vercel](#部署到-vercel)」。
 
 ## 換電腦（或新隊友）檢查清單
 
@@ -78,13 +78,7 @@ python -c "import allauth; print(allauth.__version__)"
 python -c "import dotenv; print('dotenv OK')"
 ```
 
-有印出 `dotenv OK` 才繼續。如果出現 `ModuleNotFoundError: No module named 'dotenv'`，代表 `requirements.txt` 還沒包含它，先手動安裝：
-
-```powershell
-python -m pip install python-dotenv
-```
-
-裝完再執行一次上面的確認指令。同時請專案負責人把 `python-dotenv` 加進 `requirements.txt` 並提交，之後新電腦跑完步驟 3 就不用再手動安裝。
+有印出 `dotenv OK` 才繼續。如果出現 `ModuleNotFoundError: No module named 'dotenv'`，代表套件沒有裝完整，請確認提示字元有 `(.venv)`，再重新執行一次步驟 3 的安裝指令。
 
 ### 4. 建立資料庫、示範資料、管理員帳號
 
@@ -304,6 +298,53 @@ python manage.py migrate
 
 新增直接依賴時，請把套件與版本範圍寫入 `requirements.txt` 並提交。保留必要的 extras，例如 `django-allauth[socialaccount]`；不要直接用 `pip freeze > requirements.txt` 覆蓋，因為它可能把 extras 規格改成單純套件版本，讓乾淨環境缺少所需功能。
 
+## 部署到 Vercel
+
+Vercel 會自動偵測 Django、執行 `collectstatic`；`vercel.json` 會在正式部署時執行 `migrate`。缺少 `DJANGO_SECRET_KEY` 或 PostgreSQL 時會直接部署失敗，不會用開發預設值上線。
+
+### 1. 匯入專案並建立資料庫
+
+1. 在 Vercel 匯入這個 GitHub 專案。
+2. 在專案的 Storage 建立 PostgreSQL（例如 Neon）並連結到專案，確認環境變數出現 `DATABASE_URL`。
+
+### 2. 設定環境變數
+
+在 Settings → Environment Variables 新增。同一頁的「Enable access to System Environment Variables」要保持開啟，HTTPS 設定靠它判斷是否在 Vercel 上。**修改後要重新部署才會生效。**
+
+| 名稱 | 值 |
+|---|---|
+| `DJANGO_DEBUG` | `0` |
+| `DJANGO_SECRET_KEY` | 用下面的指令產生，不要沿用程式碼裡的開發用金鑰 |
+| `DJANGO_ALLOWED_HOSTS` | `你的網域,www.你的網域,你的專案.vercel.app`，不含 `https://` |
+| `EMAIL_HOST`、`EMAIL_PORT`、`EMAIL_HOST_USER`、`EMAIL_HOST_PASSWORD` | 同步驟 6；沒有設定就寄不出驗證信，使用者無法完成註冊 |
+| `LINE_CHANNEL_ID`、`LINE_CHANNEL_SECRET` | 使用 LINE 登入才需要 |
+
+```powershell
+python -c "from django.core.management.utils import get_random_secret_key as k; print(k())"
+```
+
+### 3. 部署並建立管理員
+
+重新部署後，資料表會自動建立；之後有新的 migration，也會在下次正式部署時套用。
+
+管理員不需要另外建帳號：先在正式網站用自己的信箱註冊並完成驗證，再到資料庫的 SQL 編輯器（例如 Neon 的 SQL Editor）執行：
+
+```sql
+UPDATE auth_user SET is_staff = true, is_superuser = true WHERE email = '你的信箱';
+```
+
+結果應該是更新 1 筆。之後在網站登入這個帳號，就能打開 `/admin/`。
+
+不要對正式資料庫執行 `seed_demo_data`，它會建立密碼公開的 `admin` 帳號。
+
+### 4. 綁定網域
+
+1. 在 Settings → Domains 加入網域，依畫面顯示的紀錄到網域商設定 DNS。HTTPS 憑證由 Vercel 自動申請。
+2. 打開 `https://你的網域/admin/` → 網站，把網域名稱改成正式網域、顯示名稱改成 `課表維護系統`。
+3. 使用 LINE 登入時，在 LINE Developers Console 加上 Callback URL：`https://你的網域/accounts/line/login/callback/`
+
+最後用正式網域實際註冊一次，確認收得到驗證信且連結能打開。
+
 ## 疑難排解
 
 ### 環境與安裝
@@ -314,7 +355,7 @@ python manage.py migrate
 | `IndentationError: unexpected indent`，指向檔案第一行 | 貼進檔案的程式碼前面多了空白（從有縮排的清單複製） | 在該行開頭按 Backspace，讓 `from` 或 `import` 貼齊最左邊；或全選刪除後重貼 |
 | `ModuleNotFoundError: No module named 'allauth'`（或其他套件） | 這台電腦還沒安裝套件，或沒有啟用 `.venv` | 確認提示字元有 `(.venv)`，再執行 `python -m pip install -r requirements.txt` |
 | 安裝完 `requirements.txt` 仍找不到 `allauth` | `requirements.txt` 是安裝 allauth 之前產生的舊版 | 在檔案加一行 `django-allauth[socialaccount]==65.21.0`，重新安裝，並提交 |
-| `ModuleNotFoundError: No module named 'dotenv'`，指向 `config/settings.py` 的 `from dotenv import load_dotenv`（`migrate`、`runserver` 等任何指令都會失敗） | `settings.py` 用 `python-dotenv` 讀取 `.env`，但這個 `.venv` 沒有安裝，或 `requirements.txt` 漏列 | 確認提示字元有 `(.venv)`，執行 `python -m pip install python-dotenv`；再把 `python-dotenv` 加進 `requirements.txt`（可加版本範圍）並提交，其他電腦就不會再遇到 |
+| `ModuleNotFoundError: No module named 'dotenv'`，指向 `config/settings.py` 的 `from dotenv import load_dotenv`（`migrate`、`runserver` 等任何指令都會失敗） | `settings.py` 用 `python-dotenv` 讀取 `.env`，但這個 `.venv` 沒有安裝 | 確認提示字元有 `(.venv)`，再執行 `python -m pip install -r requirements.txt` |
 | `Activate.ps1` 無法執行，顯示被系統停用 | PowerShell 執行原則 | `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned` |
 | 安裝套件時卡住或出現 `KeyboardInterrupt` | 被中斷，或防毒軟體掃描拖慢 | 一次只執行一行並等它跑完；仍失敗就刪除 `.venv` 後重建（步驟 2、3） |
 | 安裝某個套件時編譯失敗 | 這台電腦的 Python 版本和別人不同（例如 3.13 與 3.14） | 把完整錯誤訊息貼給專案負責人；或改用與其他人相同的 Python 版本 |

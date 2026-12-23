@@ -1,19 +1,36 @@
 import os
 from pathlib import Path
+from urllib.parse import parse_qsl, unquote, urlsplit
 from dotenv import load_dotenv
 
 load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-SECRET_KEY = os.environ.get(
-    'DJANGO_SECRET_KEY',
-    'django-insecure-$w$jc1d1h!^&iv8g#kxlaboe$tn7am7tect$c=r+&na-dv60cm',
-)
+# Vercel 在建置與執行時會自動設定 VERCEL=1
+ON_VERCEL = os.environ.get('VERCEL') == '1'
 
-DEBUG = os.environ.get('DJANGO_DEBUG', '1') == '1'
+DEBUG = os.environ.get('DJANGO_DEBUG', '0' if ON_VERCEL else '1') == '1'
 
-ALLOWED_HOSTS = os.environ.get('DJANGO_ALLOWED_HOSTS', '').split(',') if not DEBUG else []
+SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', '')
+if not SECRET_KEY:
+    if not DEBUG:
+        raise ValueError('DJANGO_SECRET_KEY must be set when DJANGO_DEBUG is off.')
+    SECRET_KEY = 'django-insecure-$w$jc1d1h!^&iv8g#kxlaboe$tn7am7tect$c=r+&na-dv60cm'
+
+ALLOWED_HOSTS = [
+    host.strip() for host in os.environ.get('DJANGO_ALLOWED_HOSTS', '').split(',') if host.strip()
+] if not DEBUG else []
+
+if not DEBUG:
+    SECURE_SSL_REDIRECT = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+
+if ON_VERCEL:
+    # 這些標頭由 Vercel 覆寫，只有在它後面才能信任
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    ALLAUTH_TRUSTED_CLIENT_IP_HEADER = 'X-Real-IP'
 
 INSTALLED_APPS = [
     'schedule',
@@ -60,9 +77,28 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'config.wsgi.application'
 
+DATABASE_URL = os.environ.get('DATABASE_URL', '')
 DB_ENGINE = os.environ.get('DB_ENGINE', 'sqlite').lower()
 
-if DB_ENGINE == 'postgresql':
+if DATABASE_URL:
+    db_url = urlsplit(DATABASE_URL)
+    if db_url.scheme not in ('postgres', 'postgresql'):
+        raise ValueError('DATABASE_URL must be a postgresql:// URL.')
+
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': unquote(db_url.path.lstrip('/')),
+            'USER': unquote(db_url.username or ''),
+            'PASSWORD': unquote(db_url.password or ''),
+            'HOST': db_url.hostname or '',
+            'PORT': db_url.port or 5432,
+            'OPTIONS': dict(parse_qsl(db_url.query)),
+            # 雲端連線池（PgBouncer）不支援 server-side cursor
+            'DISABLE_SERVER_SIDE_CURSORS': True,
+        }
+    }
+elif DB_ENGINE == 'postgresql':
     required_db_settings = ('DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST')
     missing_db_settings = [name for name in required_db_settings if not os.environ.get(name)]
     if missing_db_settings:
@@ -79,6 +115,9 @@ if DB_ENGINE == 'postgresql':
         }
     }
 elif DB_ENGINE == 'sqlite':
+    if ON_VERCEL:
+        raise ValueError('Vercel cannot store SQLite data. Set DATABASE_URL to a PostgreSQL database.')
+
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
@@ -103,7 +142,8 @@ USE_I18N = True
 
 USE_TZ = True
 
-STATIC_URL = 'static/'
+STATIC_URL = '/static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 SITE_ID = 1
 
