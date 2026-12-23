@@ -1,6 +1,6 @@
 # 課表維護系統
 
-Django 專案：班級與教師課表查詢、我的課表、Email 與 LINE 登入。支援桌面週課表、手機每日課程清單、深色模式、個人加退選、必修鎖定與時段衝突檢查；登入、註冊及忘記密碼流程提供欄位錯誤與送出狀態回饋。
+Django 專案：北商五專的班級與教師課表查詢（可切換學期）、我的課表、Email 與 LINE 登入。支援桌面週課表、手機每日課程清單、深色模式、個人加退選、必修鎖定與時段衝突檢查；登入、註冊及忘記密碼流程提供欄位錯誤與送出狀態回饋。
 
 ## 組員名單
 
@@ -18,7 +18,7 @@ Django 專案：班級與教師課表查詢、我的課表、Email 與 LINE 登�
 | 會跟著 Git 走 | 每台電腦要自己做 |
 |---|---|
 | 程式碼、模板、CSS、`settings.py` | 建立 `.venv` 並安裝套件 |
-| `requirements.txt` | 建立資料庫（`migrate`）、示範資料、管理員帳號 |
+| `requirements.txt`、課表資料檔（`schedule/data`） | 建立資料庫（`migrate`）、匯入課表、管理員帳號 |
 | | 修改 admin 的「網站」網域 |
 | | 寄信與 LINE 的金鑰（環境變數，見下方） |
 | | 專案根目錄的 `.env` 檔（用 `.env` 設定寄信時需要，見步驟 6 方法 B） |
@@ -34,7 +34,7 @@ Django 專案：班級與教師課表查詢、我的課表、Email 與 LINE 登�
 - [ ] 1. 取得程式碼
 - [ ] 2. 建立並啟用虛擬環境
 - [ ] 3. 安裝套件
-- [ ] 4. 建立資料庫、示範資料、管理員帳號
+- [ ] 4. 建立資料庫、匯入課表、管理員帳號
 - [ ] 5. 設定網站網域
 - [ ] 6. 設定寄信（`setx` 或 `.env` 擇一）；用 `setx` 要**重開終端機**
 - [ ] 7. 測試寄信與登入
@@ -80,7 +80,7 @@ python -c "import dotenv; print('dotenv OK')"
 
 有印出 `dotenv OK` 才繼續。如果出現 `ModuleNotFoundError: No module named 'dotenv'`，代表套件沒有裝完整，請確認提示字元有 `(.venv)`，再重新執行一次步驟 3 的安裝指令。
 
-### 4. 建立資料庫、示範資料、管理員帳號
+### 4. 建立資料庫、匯入課表、管理員帳號
 
 ```powershell
 python manage.py migrate
@@ -89,7 +89,7 @@ python manage.py createsuperuser
 ```
 
 - `db.sqlite3` 不會被提交到 Git，每台電腦的資料庫都是獨立的，所以另一台電腦註冊過的帳號，在這台**不存在**。
-- `seed_demo_data` 會建立示範資料；若尚未有 `admin` 使用者，也會建立本機開發用管理員 `admin`（密碼 `demo1234`）。指令只在 `DEBUG` 開啟時執行，這組帳密只能用於本機開發，不可用於公開部署。
+- `seed_demo_data` 會匯入 `schedule/data` 的北商課表；若尚未有 `admin` 使用者，也會建立本機開發用管理員 `admin`（密碼 `demo1234`）。指令只在 `DEBUG` 開啟時執行，這組帳密只能用於本機開發，不可用於公開部署。
 - `createsuperuser` 會問使用者名稱、**電子郵件**、密碼。登入頁用的是電子郵件，所以信箱不要留空。
 
 建立完管理員後，把這台電腦上所有有信箱的帳號標記為「已驗證」，這樣就能直接用電子郵件登入（只在開發階段使用）：
@@ -247,9 +247,13 @@ python manage.py sendtestemail 你要收信的信箱@example.com
 
 ### 我的課表與加退選
 
-「我的課表」需要登入學生帳號；未完成身分設定的帳號會先進入 `/welcome/`，教師帳號則會前往自己的教師課表。登入後，學生班級中的課程預設加入個人課表，選課異動會儲存在帳號中，可跨裝置查看。
+「我的課表」需要登入學生帳號；未完成身分設定的帳號會先進入 `/welcome/`，教師帳號則會前往自己的教師課表。選課異動會儲存在帳號中，可跨裝置查看；兩個學期分開記錄，用頁面上方的學期按鈕切換。
 
-課程在 admin 預設標記為必修。必修會自動加入且不能退選；管理員可在「課程」清單取消「必修」，將課程設為可退選。學生也能加選其他班級的課程。加退選以個人異動（`CourseOverride`）保存，儲存前會檢查所有已選課程的星期與節次；有衝突時必須先調整才能儲存。
+- **必修**：自動加入，不能退選。
+- **分組必修**（例如外語科的 A、B、C 組）：不會自動加入，頁面會提醒還有哪幾門沒選，由學生在「編輯課表」選自己的組別。
+- **選修**：自行加選，也能加選其他五專班級的課程。
+
+加退選以個人異動（`CourseOverride`）保存，儲存前會檢查所有已選課程的星期與節次；有衝突時必須先調整才能儲存。
 
 從舊版升級時，如果這個瀏覽器曾有 `localStorage` 課表，頁面會先保留並提示匯入；打開「編輯課表」並儲存後會將選課寫入登入帳號。
 
@@ -301,13 +305,40 @@ LINE 預設不提供使用者信箱，所以用 LINE 登入的人，與用 Email
 ```powershell
 python -m pip install -r requirements.txt
 python manage.py migrate
+python manage.py import_timetable
 ```
 
 新增直接依賴時，請把套件與版本範圍寫入 `requirements.txt` 並提交。保留必要的 extras，例如 `django-allauth[socialaccount]`；不要直接用 `pip freeze > requirements.txt` 覆蓋，因為它可能把 extras 規格改成單純套件版本，讓乾淨環境缺少所需功能。
 
+## 更新課表
+
+課表來自北商「課程查詢」公開頁（不用登入），存在 `schedule/data/115-1.json` 與 `115-2.json`，跟著 Git 走。學校改課後，在自己的電腦更新資料檔，再部署就會同步到正式站：
+
+1. 抓取最新課表（約 3 分鐘）。只有兩個學期都抓取成功、檢查通過才會寫入，並列出新增、移除與修改的課程：
+
+   ```powershell
+   python manage.py fetch_timetable
+   ```
+
+2. 匯入本機資料庫，打開網站看看：
+
+   ```powershell
+   python manage.py import_timetable
+   ```
+
+3. 確認沒問題後，提交 `schedule/data` 的變更並部署。正式部署時會自動匯入，資料檔有錯會停止部署，網站維持原樣。
+
+注意事項：
+
+- 課程比舊檔少 20% 以上時會停止，避免學校網站異常時把課表清掉。確認學校真的刪了這麼多課，再加上 `--force`。
+- 學校刪掉的課，會連同學生的加選紀錄一起移除。
+- 在 admin 手動改匯入的課程，下次課表更新時會被蓋掉。手動新增、「開課序號」空白的課程不受影響。
+- 只收錄五專班級，以及五專老師在其他學制開的課（只出現在教師課表）。
+- 新增學期時，在 `schedule/ntub/dataset.py` 的 `TERM_STARTS` 加上學期與開始顯示的日期。網站會從那一天起預設顯示該學期。
+
 ## 部署到 Vercel
 
-Vercel 會自動偵測 Django、執行 `collectstatic`；`vercel.json` 會在正式部署時執行 `migrate`。缺少 `DJANGO_SECRET_KEY` 或 PostgreSQL 時會直接部署失敗，不會用開發預設值上線。
+Vercel 會自動偵測 Django、執行 `collectstatic`；`vercel.json` 會在正式部署時檢查課表資料檔、執行 `migrate`，再匯入課表。缺少 `DJANGO_SECRET_KEY` 或 PostgreSQL 時會直接部署失敗，不會用開發預設值上線。
 
 ### 1. 匯入專案並建立資料庫
 
@@ -332,7 +363,7 @@ python -c "from django.core.management.utils import get_random_secret_key as k; 
 
 ### 3. 部署並建立管理員
 
-重新部署後，資料表會自動建立；之後有新的 migration，也會在下次正式部署時套用。
+重新部署後，資料表和課表會自動建立；之後有新的 migration 或課表資料，也會在下次正式部署時套用。
 
 管理員不需要另外建帳號：先在正式網站用自己的信箱註冊並完成驗證，再到資料庫的 SQL 編輯器（例如 Neon 的 SQL Editor）執行：
 

@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+
 from allauth.account.views import ConfirmEmailVerificationCodeView
 from allauth.core import ratelimit
 from django.contrib import messages
@@ -106,11 +108,33 @@ def teacher_timetable(request, pk=None):
     )
 
 
-def _required_ids(profile):
-    if not profile.class_group_id:
-        return set()
-    courses = Course.objects.filter(class_group=profile.class_group_id, is_required=True)
-    return set(courses.values_list('id', flat=True))
+@dataclass
+class StudentCourses:
+    required_ids: set[int]
+    selected_ids: set[int]
+    missing_groups: list[str]
+
+
+def _selectable_courses(term):
+    """學生可以放進個人課表的課程：這個學期、五專班級與選修清單。"""
+    return Course.objects.filter(term=term).exclude(class_group__kind=ClassGroup.Kind.EXTERNAL)
+
+
+def student_courses(user, profile, term):
+    """班上的必修自動加入；分組必修要學生自己選，沒選的列在 missing_groups。"""
+    selectable = _selectable_courses(term)
+    required = selectable.filter(class_group=profile.class_group_id, is_required=True)
+    required_ids, sections = set(), {}
+    for course_id, group in required.values_list('id', 'choice_group'):
+        if group:
+            sections.setdefault(group, set()).add(course_id)
+        else:
+            required_ids.add(course_id)
+    selected_ids = required_ids | set(
+        selectable.filter(user_overrides__user=user).values_list('id', flat=True)
+    )
+    missing = [group for group, ids in sections.items() if not ids & selected_ids]
+    return StudentCourses(required_ids, selected_ids, missing)
 
 
 @login_required
@@ -121,24 +145,26 @@ def my_timetable(request):
     if profile.role == Profile.Role.TEACHER:
         return redirect('teacher_timetable', pk=profile.teacher_id)
 
-    required_ids = _required_ids(profile)
-    selected_ids = required_ids | set(
-        CourseOverride.objects.filter(user=request.user).values_list('course_id', flat=True)
-    )
-    courses = Course.objects.select_related('class_group').prefetch_related('teachers', 'slots__room')
+    term = selected_term(request)
+    terms = term_context(term)
+    chosen = student_courses(request.user, profile, term)
+    classes = ClassGroup.objects.exclude(kind=ClassGroup.Kind.EXTERNAL).filter(
+        Q(courses__term=term) | Q(pk=profile.class_group_id)
+    ).distinct()
+    courses = _selectable_courses(term).select_related('class_group').prefetch_related('teachers', 'slots__room')
     data = {
         'periods': [
             {
                 'id': row['period'].id,
-                'code': row['period'].number,
-                'start': f"{row['period'].start_time:%H:%M}",
-                'end': f"{row['period'].end_time:%H:%M}",
+                'number': row['period'].number,
+                'start': f"{row['period'].start_time:%H:%M}" if row['period'].start_time else '',
+                'end': f"{row['period'].end_time:%H:%M}" if row['period'].end_time else '',
                 'breakLabel': row['break_label'],
                 'breakTime': row['break_time'],
             }
-            for row in period_rows(list(Period.objects.filter(division=Period.Division.DAY, start_time__isnull=False)))
+            for row in period_rows(list(Period.objects.filter(division=Period.Division.DAY)))
         ],
-        'classes': [{'id': c.id, 'name': c.name} for c in ClassGroup.objects.all()],
+        'classes': [{'id': c.id, 'name': c.name} for c in classes],
         'weekdays': [{'number': n, 'label': label} for n, label in Weekday.choices],
         'courses': [
             {
@@ -148,6 +174,7 @@ def my_timetable(request):
                 'className': course.class_group.name,
                 'teacher': course.teacher_names,
                 'isRequired': course.is_required,
+                'choiceGroup': course.choice_group,
                 'slots': [
                     {'day': s.weekday, 'period': s.period_id, 'room': s.room.name}
                     for s in course.slots.all()
@@ -155,9 +182,11 @@ def my_timetable(request):
             }
             for course in courses
         ],
-        'selectedIds': sorted(selected_ids),
-        'requiredIds': sorted(required_ids),
+        'selectedIds': sorted(chosen.selected_ids),
+        'requiredIds': sorted(chosen.required_ids),
+        'missingGroups': chosen.missing_groups,
         'defaultClassId': profile.class_group_id,
+        'isCurrentTerm': term == terms['current_term'],
     }
     return render(
         request, 'schedule/my_timetable.html',
@@ -166,6 +195,7 @@ def my_timetable(request):
             'nav': 'my',
             'today_date': timezone.localtime().date(),
             'save_url': 'update_my_timetable',
+            **terms,
         },
     )
 
@@ -182,14 +212,14 @@ def update_my_timetable(request):
 
     try:
         requested_ids = {int(value) for value in request.POST.getlist('course_ids')}
-    except (TypeError, ValueError):
+        term = Term.objects.from_code(request.POST.get('term', ''))
+    except (TypeError, ValueError, Term.DoesNotExist):
         return JsonResponse({'error': '課程資料無效，請重新整理後再試。'}, status=400)
 
-    courses = Course.objects.filter(pk__in=requested_ids)
-    if courses.count() != len(requested_ids):
+    if _selectable_courses(term).filter(pk__in=requested_ids).count() != len(requested_ids):
         return JsonResponse({'error': '部分課程已不存在，請重新整理課表。'}, status=400)
 
-    required_ids = _required_ids(profile)
+    required_ids = student_courses(request.user, profile, term).required_ids
     if required_ids - requested_ids:
         return JsonResponse({'error': '必修課程不可退選，請保留所有必修課程。'}, status=400)
 
@@ -217,12 +247,17 @@ def update_my_timetable(request):
 
     chosen_ids = requested_ids - required_ids
     with transaction.atomic():
-        choices = CourseOverride.objects.filter(user=request.user)
+        choices = CourseOverride.objects.filter(user=request.user, course__term=term)
         choices.exclude(course_id__in=chosen_ids).delete()
         for course_id in chosen_ids:
             CourseOverride.objects.get_or_create(user=request.user, course_id=course_id)
 
-    return JsonResponse({'ok': True, 'selectedIds': sorted(requested_ids)})
+    chosen = student_courses(request.user, profile, term)
+    return JsonResponse({
+        'ok': True,
+        'selectedIds': sorted(chosen.selected_ids),
+        'missingGroups': chosen.missing_groups,
+    })
 
 @login_required
 def onboarding(request):

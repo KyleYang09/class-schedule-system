@@ -13,7 +13,7 @@ LARGE_DROP = 0.8
 
 
 class Command(BaseCommand):
-    help = '從北商公開頁抓取五專課表，更新 schedule/data 的資料檔（在自己的電腦執行，約 5 分鐘）'
+    help = '從北商公開頁抓取五專課表，更新 schedule/data 的資料檔（在自己的電腦執行，約 3 分鐘）'
 
     def add_arguments(self, parser):
         parser.add_argument('--force', action='store_true', help='課程數比舊檔少 20%% 以上時仍然寫入')

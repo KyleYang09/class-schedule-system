@@ -2,9 +2,11 @@ from datetime import date, time
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
-from .models import ClassGroup, Period, Profile, Slot, Teacher, Term
+from .models import ClassGroup, Course, CourseOverride, Period, Profile, Slot, Teacher, Term
 from .tests import ScheduleData, login_student, make_course, make_term
 
 
@@ -163,3 +165,133 @@ class TeacherPageTests(TermData):
         login_student(self.client, self.class_a)
         teacher = Teacher.objects.create(name='待核准', is_approved=False)
         self.assertEqual(self.teacher_page(teacher).status_code, 404)
+
+
+class MyTimetableTests(TermData):
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.elective = make_course(cls.class_a, '日文', cls.teacher_b, is_required=False)
+        cls.section_a = make_course(cls.class_a, '英文寫作(A組)', cls.teacher_a, choice_group='英文寫作')
+        cls.section_b = make_course(cls.class_a, '英文寫作(B組)', cls.teacher_b, choice_group='英文寫作')
+        cls.next_elective = make_course(cls.class_a, '韓文', cls.teacher_b, is_required=False, term=cls.next_term)
+        cls.external = ClassGroup.objects.create(name='四技資管一年甲班', kind='external')
+        cls.external_course = make_course(cls.external, '統計', cls.teacher_a)
+        for course, period in (
+            (cls.elective, cls.p2), (cls.section_a, cls.p3), (cls.section_b, cls.p3),
+            (cls.next_elective, cls.p2), (cls.external_course, cls.p5),
+        ):
+            Slot.objects.create(course=course, weekday=1, period=period, room=cls.room_a)
+
+    def setUp(self):
+        super().setUp()
+        self.user = login_student(self.client, self.class_a)
+
+    def page_data(self, **query):
+        return self.client.get(reverse('my_timetable'), query).context['data']
+
+    def save(self, *courses, term='115-1'):
+        return self.client.post(
+            reverse('update_my_timetable'), {'term': term, 'course_ids': [course.pk for course in courses]}
+        )
+
+    def chosen(self):
+        return set(self.user.course_overrides.values_list('course__name', flat=True))
+
+    def test_only_ungrouped_required_courses_are_added(self):
+        data = self.page_data()
+        self.assertEqual(data['selectedIds'], [self.course.pk])
+        self.assertEqual(data['requiredIds'], [self.course.pk])
+        self.assertEqual(self.page_data(term='115-2')['selectedIds'], [self.next_course.pk])
+
+    def test_missing_groups_are_listed_until_one_is_chosen(self):
+        self.assertEqual(self.page_data()['missingGroups'], ['英文寫作'])
+        self.assertEqual(self.page_data(term='115-2')['missingGroups'], [])
+        response = self.save(self.course)
+        self.assertEqual(response.json()['missingGroups'], ['英文寫作'])
+        response = self.save(self.course, self.section_b)
+        self.assertEqual(response.json()['missingGroups'], [])
+        self.assertEqual(self.page_data()['missingGroups'], [])
+
+    def test_saving_one_term_keeps_the_other(self):
+        self.assertEqual(self.save(self.course, self.elective).status_code, 200)
+        self.assertEqual(self.save(self.next_course, self.next_elective, term='115-2').status_code, 200)
+        self.assertEqual(self.chosen(), {'日文', '韓文'})
+        self.assertEqual(self.save(self.next_course, term='115-2').status_code, 200)
+        self.assertEqual(self.chosen(), {'日文'})
+        self.assertEqual(self.page_data()['selectedIds'], sorted([self.course.pk, self.elective.pk]))
+
+    def test_courses_outside_the_page_cannot_be_saved(self):
+        for course in (self.next_elective, self.external_course):
+            with self.subTest(course=course.name):
+                self.assertEqual(self.save(self.course, course).status_code, 400)
+        self.assertEqual(self.chosen(), set())
+
+    def test_unknown_term_cannot_be_saved(self):
+        for term in ('999-9', ''):
+            with self.subTest(term=term):
+                self.assertEqual(self.save(self.course, term=term).status_code, 400)
+
+    def test_page_without_any_term(self):
+        CourseOverride.objects.all().delete()
+        Course.objects.all().delete()
+        Term.objects.all().delete()
+        response = self.client.get(reverse('my_timetable'))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['data']['courses'], [])
+
+    def test_required_course_cannot_be_dropped(self):
+        self.assertEqual(self.save(self.elective).status_code, 400)
+
+    def test_two_sections_at_the_same_time_conflict(self):
+        response = self.save(self.course, self.section_a, self.section_b)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()['conflicts'][0]['period'], 3)
+        self.assertEqual(self.chosen(), set())
+
+    def test_page_lists_only_this_terms_five_year_courses(self):
+        data = self.page_data()
+        self.assertEqual(
+            {course['name'] for course in data['courses']},
+            {'程式設計', '資料結構', '日文', '英文寫作(A組)', '英文寫作(B組)'},
+        )
+        self.assertEqual([item['name'] for item in data['classes']], ['資工一甲', '資工二甲'])
+        groups = {course['name']: course['choiceGroup'] for course in data['courses']}
+        self.assertEqual((groups['英文寫作(A組)'], groups['日文']), ('英文寫作', ''))
+
+    def test_own_class_is_selectable_without_courses(self):
+        self.next_course.delete()
+        self.next_elective.delete()
+        self.assertEqual([item['name'] for item in self.page_data(term='115-2')['classes']], ['資工一甲'])
+
+    def test_page_has_term_switch_and_sends_the_term(self):
+        response = self.client.get(reverse('my_timetable'), {'term': '115-2'})
+        self.assertContains(response, '<input type="hidden" name="term" value="115-2">', html=True)
+        self.assertContains(response, '<a href="/">115-1<small>目前</small></a>', html=True)
+        self.assertEqual(self.client.get(reverse('my_timetable'), {'term': 'abc'}).status_code, 404)
+
+    def test_period_without_time(self):
+        Period.objects.create(number=10)
+        periods = {period['number']: period for period in self.page_data()['periods']}
+        self.assertEqual((periods[10]['start'], periods[10]['end']), ('', ''))
+        self.assertEqual((periods[1]['start'], periods[1]['end']), ('08:15', '09:05'))
+
+    def test_now_is_only_marked_in_the_current_term(self):
+        self.assertIs(self.page_data()['isCurrentTerm'], True)
+        self.assertIs(self.page_data(term='115-2')['isCurrentTerm'], False)
+
+    def test_student_without_class_has_no_required_courses(self):
+        self.user.profile.class_group = None
+        self.user.profile.save()
+        data = self.page_data()
+        self.assertEqual((data['selectedIds'], data['missingGroups']), ([], []))
+        self.assertEqual(self.save(self.elective).status_code, 200)
+
+    def test_number_of_queries_does_not_grow_with_courses(self):
+        with CaptureQueriesContext(connection) as before:
+            self.page_data()
+        for number in range(5):
+            course = make_course(self.class_b, f'加開{number}', self.teacher_a)
+            self.slot(course, 3, self.p1)
+        with self.assertNumQueries(len(before)):
+            self.page_data()
