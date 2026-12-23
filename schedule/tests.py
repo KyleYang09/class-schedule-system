@@ -18,8 +18,8 @@ from allauth.socialaccount.adapter import get_adapter
 from allauth.socialaccount.models import SocialAccount
 from dotenv import dotenv_values
 
+from .grid import build_grid, fits_vertically, period_rows, text_length, visible_periods
 from .models import ClassGroup, Course, CourseOverride, Period, Profile, Room, Slot, Teacher, Term
-from .views import build_grid, fits_vertically, period_rows, text_length
 
 
 def login_staff(client):
@@ -178,36 +178,75 @@ class TermTests(TestCase):
 
 
 class PeriodRowsTests(ScheduleData):
+    def rows(self, now=None):
+        return period_rows(list(Period.objects.all()), now)
+
     def test_no_break_label_between_consecutive_periods(self):
-        rows = period_rows()
-        self.assertEqual([row['break_label'] for row in rows[:3]], ['', '', ''])
+        self.assertEqual([row['break_label'] for row in self.rows()[:3]], ['', '', ''])
 
     def test_lunch_label_when_gap_covers_noon(self):
-        row = next(row for row in period_rows() if row['period'].number == 5)
+        row = next(row for row in self.rows() if row['period'].number == 5)
         self.assertEqual(row['break_label'], '午休')
         self.assertEqual(row['break_time'], '11:00–13:30')
 
     def test_generic_break_label_when_gap_misses_noon(self):
         Period.objects.create(number=8, start_time=time(17, 20), end_time=time(18, 10))
-        row = next(row for row in period_rows() if row['period'].number == 8)
+        row = next(row for row in self.rows() if row['period'].number == 8)
         self.assertEqual(row['break_label'], '休息')
 
     def test_current_period_is_marked(self):
-        rows = period_rows(now=time(9, 30))
+        rows = self.rows(now=time(9, 30))
         self.assertEqual([row['period'].number for row in rows if row['is_now']], [2])
 
     def test_no_period_is_current_during_lunch(self):
-        rows = period_rows(now=time(12, 30))
-        self.assertFalse(any(row['is_now'] for row in rows))
+        self.assertFalse(any(row['is_now'] for row in self.rows(now=time(12, 30))))
+
+    def test_period_without_time_is_neither_break_nor_current(self):
+        Period.objects.create(number=7)
+        Period.objects.create(number=8, start_time=time(15, 25), end_time=time(16, 15))
+        rows = {row['period'].number: row for row in self.rows(now=time(15, 20))}
+        self.assertEqual((rows[7]['break_label'], rows[7]['is_now']), ('', False))
+        self.assertEqual(rows[8]['break_label'], '')
+
+
+class VisiblePeriodTests(ScheduleData):
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        for number in range(1, 15):
+            Period.objects.get_or_create(division='day', number=number)
+            Period.objects.get_or_create(division='night', number=number)
+
+    def numbers(self, division, *used):
+        slots = [
+            self.slot(self.course, 1, Period.objects.get(division=slot_division, number=number))
+            for slot_division, number in used
+        ]
+        return [period.number for period in visible_periods(list(Period.objects.all()), slots, division)]
+
+    def test_day_always_shows_nine_periods(self):
+        self.assertEqual(self.numbers('day', ('day', 2), ('night', 12)), list(range(1, 10)))
+
+    def test_day_extends_to_the_last_used_period(self):
+        self.assertEqual(self.numbers('day', ('day', 11)), list(range(1, 12)))
+
+    def test_night_shows_only_the_used_range(self):
+        self.assertEqual(self.numbers('night', ('night', 11), ('night', 13), ('day', 1)), [11, 12, 13])
+
+    def test_night_without_lessons_is_empty(self):
+        self.assertEqual(self.numbers('night', ('day', 1)), [])
 
 
 class BuildGridTests(ScheduleData):
-    def grid(self, today=1, now=time(8, 30)):
-        slots = Slot.objects.select_related('course', 'room', 'period')
-        return build_grid(list(slots), lambda s: s.course.teacher_names, today, now)
+    def grid(self, today=1, now=time(8, 30), kind='class'):
+        slots = Slot.objects.select_related('course__class_group', 'room', 'period')
+        return build_grid(list(slots), list(Period.objects.all()), kind, today, now)
 
     def cells(self, grid, number):
         return next(row for row in grid['rows'] if row['period'].number == number)['cells']
+
+    def first_cell(self, **options):
+        return self.cells(self.grid(**options), 1)[0]
 
     def test_always_shows_seven_days(self):
         grid = self.grid()
@@ -228,22 +267,64 @@ class BuildGridTests(ScheduleData):
         self.assertFalse(cells[0]['today'])
         self.assertTrue(cells[5]['weekend'])
 
-    def test_slot_cell_carries_course_details(self):
-        self.slot(self.course, 2, self.p1)
-        cell = self.cells(self.grid(), 1)[1]
-        self.assertEqual(cell['name'], '程式設計')
-        self.assertEqual(cell['room'], 'A101')
-        self.assertEqual(cell['details'], ['王志明'])
+    def test_single_course_cell(self):
+        self.slot(self.course, 1, self.p1)
+        cell = self.first_cell()
+        self.assertEqual(cell['entries'], [{'name': '程式設計', 'lines': ['王志明'], 'room': 'A101'}])
         self.assertEqual(cell['rowspan'], 1)
+
+    def test_course_without_teacher_shows_waiting(self):
+        self.slot(make_course(self.class_a, '會計'), 1, self.p1)
+        self.assertEqual(self.first_cell()['entries'][0]['lines'], ['待聘'])
+
+    def test_sections_share_one_entry(self):
+        self.slot(make_course(self.class_a, '英文寫作(B組)', self.teacher_b), 1, self.p1, self.room_b)
+        self.slot(make_course(self.class_a, '英文寫作(A組)', self.teacher_a), 1, self.p1, self.room_a)
+        self.assertEqual(self.first_cell()['entries'], [
+            {'name': '英文寫作', 'lines': ['A組 王志明・A101', 'B組 李雅婷・A102'], 'room': ''},
+        ])
+
+    def test_sections_in_same_room_show_room_once(self):
+        self.slot(make_course(self.class_a, '英文寫作(A組)', self.teacher_a), 1, self.p1)
+        self.slot(make_course(self.class_a, '英文寫作(B組)', self.teacher_b), 1, self.p1)
+        self.assertEqual(self.first_cell()['entries'], [
+            {'name': '英文寫作', 'lines': ['A組 王志明', 'B組 李雅婷'], 'room': 'A101'},
+        ])
+
+    def test_unmarked_sections_list_their_teachers(self):
+        self.slot(make_course(self.class_a, '企業實務專題', self.teacher_a), 1, self.p1)
+        self.slot(make_course(self.class_a, '企業實務專題', self.teacher_b), 1, self.p1, self.room_b)
+        self.assertEqual(self.first_cell()['entries'][0]['lines'], ['王志明・A101', '李雅婷・A102'])
+
+    def test_single_section_keeps_its_full_name(self):
+        self.slot(make_course(self.class_a, '英文寫作(A組)', self.teacher_a), 1, self.p1)
+        self.assertEqual(self.first_cell()['entries'][0]['name'], '英文寫作(A組)')
+
+    def test_different_courses_are_listed_separately(self):
+        self.slot(self.course, 1, self.p1)
+        self.slot(make_course(self.class_a, '離散數學', self.teacher_b), 1, self.p1, self.room_b)
+        self.assertEqual([entry['name'] for entry in self.first_cell()['entries']], ['程式設計', '離散數學'])
+
+    def test_teacher_combined_classes_become_one_entry(self):
+        self.slot(self.course, 1, self.p1)
+        self.slot(make_course(self.class_b, '程式設計', self.teacher_a), 1, self.p1)
+        self.slot(make_course(self.class_b, '離散數學', self.teacher_a), 1, self.p1)
+        self.assertEqual(self.first_cell(kind='teacher')['entries'], [
+            {'name': '程式設計', 'lines': ['資工一甲、資工二甲'], 'room': 'A101'},
+            {'name': '離散數學', 'lines': ['資工二甲'], 'room': 'A101'},
+        ])
 
     def test_consecutive_periods_of_same_course_and_room_merge(self):
         self.slot(self.course, 1, self.p1)
         self.slot(self.course, 1, self.p2)
         self.slot(self.course, 1, self.p3)
-        first = self.cells(self.grid(), 1)[0]
-        self.assertEqual(first['rowspan'], 3)
-        self.assertTrue(self.cells(self.grid(), 2)[0]['skip'])
-        self.assertTrue(self.cells(self.grid(), 3)[0]['skip'])
+        grid = self.grid()
+        self.assertEqual(self.cells(grid, 1)[0]['rowspan'], 3)
+        for number in (2, 3):
+            cell = self.cells(grid, number)[0]
+            self.assertTrue(cell['skip'])
+            # 手機版逐節列出，所以被合併的格子也要有內容
+            self.assertEqual(cell['entries'][0]['name'], '程式設計')
 
     def test_different_room_does_not_merge(self):
         self.slot(self.course, 1, self.p1, self.room_a)
@@ -252,11 +333,15 @@ class BuildGridTests(ScheduleData):
         self.assertEqual(self.cells(grid, 1)[0]['rowspan'], 1)
         self.assertNotIn('skip', self.cells(grid, 2)[0])
 
-    def test_different_course_does_not_merge(self):
+    def test_rows_merge_only_when_all_courses_match(self):
         second = make_course(self.class_a, '離散數學', self.teacher_b)
-        self.slot(self.course, 1, self.p1)
-        self.slot(second, 1, self.p2)
-        self.assertEqual(self.cells(self.grid(), 1)[0]['rowspan'], 1)
+        for period in (self.p1, self.p2, self.p3):
+            self.slot(self.course, 1, period)
+        for period in (self.p1, self.p2):
+            self.slot(second, 1, period, self.room_b)
+        grid = self.grid()
+        self.assertEqual(self.cells(grid, 1)[0]['rowspan'], 2)
+        self.assertEqual(self.cells(grid, 3)[0]['rowspan'], 1)
 
     def test_lunch_break_stops_merging(self):
         self.slot(self.course, 1, self.p3)
@@ -276,22 +361,40 @@ class BuildGridTests(ScheduleData):
         grid = self.grid(now=time(9, 30))
         self.assertEqual([r['period'].number for r in grid['rows'] if r['is_now']], [2])
 
+    def test_overlapping_lessons_count_once(self):
+        self.slot(make_course(self.class_a, '英文寫作(A組)', self.teacher_a), 1, self.p1)
+        self.slot(make_course(self.class_a, '英文寫作(B組)', self.teacher_b), 1, self.p1, self.room_b)
+        self.slot(self.course, 2, self.p1)
+        grid = self.grid()
+        self.assertEqual((grid['lesson_count'], grid['course_count']), (2, 2))
+        self.assertEqual([day['lesson_count'] for day in grid['days'][:3]], [1, 1, 0])
+
+    def test_teacher_combined_classes_count_as_one_course(self):
+        self.slot(self.course, 1, self.p1)
+        self.slot(make_course(self.class_b, '程式設計', self.teacher_a), 1, self.p1)
+        self.slot(make_course(self.class_b, '程式設計', self.teacher_a), 2, self.p1)
+        grid = self.grid(kind='teacher')
+        self.assertEqual((grid['lesson_count'], grid['course_count']), (2, 2))
+
 
 class TextLayoutTests(SimpleTestCase):
+    def cell(self, rowspan, name='程式設計', entries=1):
+        return {'rowspan': rowspan, 'entries': [{'name': name, 'lines': ['王志明'], 'room': 'A101'}] * entries}
+
     def test_ascii_characters_are_narrower_than_cjk(self):
         self.assertLess(text_length('ABCD', 20), text_length('資料結構', 20))
 
     def test_single_row_tile_is_never_vertical(self):
-        cell = {'rowspan': 1, 'name': '程式', 'room': 'A101', 'details': ['王志明']}
-        self.assertFalse(fits_vertically(cell))
+        self.assertFalse(fits_vertically(self.cell(1)))
 
     def test_tall_tile_with_short_text_is_vertical(self):
-        cell = {'rowspan': 3, 'name': '程式設計', 'room': 'A101', 'details': ['王志明']}
-        self.assertTrue(fits_vertically(cell))
+        self.assertTrue(fits_vertically(self.cell(3)))
 
     def test_long_name_does_not_fit_vertically(self):
-        cell = {'rowspan': 2, 'name': '物件導向程式設計與實習', 'room': 'A101', 'details': ['王志明']}
-        self.assertFalse(fits_vertically(cell))
+        self.assertFalse(fits_vertically(self.cell(2, '物件導向程式設計與實習')))
+
+    def test_several_courses_are_never_vertical(self):
+        self.assertFalse(fits_vertically(self.cell(3, entries=2)))
 
 
 class PageTests(ScheduleData):
@@ -340,8 +443,8 @@ class PageTests(ScheduleData):
 
     def test_class_page_summary_counts(self):
         response = self.client.get(reverse('class_timetable', args=[self.class_a.pk]))
-        self.assertEqual(response.context['lesson_count'], 1)
-        self.assertEqual(response.context['course_count'], 1)
+        self.assertEqual(response.context['grid']['lesson_count'], 1)
+        self.assertEqual(response.context['grid']['course_count'], 1)
 
     def test_teacher_page_shows_class_name_as_detail(self):
         response = self.client.get(reverse('teacher_timetable', args=[self.teacher_a.pk]))
