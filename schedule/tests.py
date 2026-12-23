@@ -1,13 +1,17 @@
+import re
 from datetime import time
 from io import StringIO
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core import mail
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
+from allauth.account.models import EmailAddress
 from dotenv import dotenv_values
 
 from .models import ClassGroup, Course, Period, Profile, Room, Slot, Teacher
@@ -379,3 +383,110 @@ class EnvExampleTests(SimpleTestCase):
         values = dotenv_values(settings.BASE_DIR / '.env.example')
         self.assertEqual(values.get('EMAIL_HOST'), 'smtp.gmail.com')
         self.assertEqual(values.get('EMAIL_PORT'), '587')
+
+
+class EmailCodeVerificationTests(TestCase):
+    email = 'newcomer@example.com'
+    password = 'a-long-Unusual-pass-42'
+
+    def setUp(self):
+        # 寄信頻率限制記在快取，不清掉會影響下一個測試
+        cache.clear()
+        self.verify_url = reverse('account_email_verification_sent')
+
+    def sign_up(self, email=None):
+        return self.client.post(reverse('account_signup'), {
+            'email': email or self.email,
+            'password1': self.password,
+            'password2': self.password,
+        })
+
+    def sent_code(self):
+        return re.search(r'^\d{6}$', mail.outbox[-1].body, re.MULTILINE).group()
+
+    def is_verified(self):
+        return EmailAddress.objects.get(email=self.email).verified
+
+    def test_signup_sends_code_and_opens_code_page(self):
+        response = self.sign_up()
+        self.assertRedirects(response, self.verify_url)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertRegex(self.sent_code(), r'^\d{6}$')
+
+        page = self.client.get(self.verify_url)
+        self.assertTemplateUsed(page, 'account/auth_base.html')
+        self.assertContains(page, self.email)
+        self.assertContains(page, 'autocomplete="one-time-code"')
+        self.assertContains(page, 'inputmode="numeric"')
+
+    def test_email_has_html_part_with_selectable_code(self):
+        self.sign_up()
+        message = mail.outbox[0]
+        code = self.sent_code()
+        self.assertEqual(message.subject, f'{code} 是你的課表維護系統驗證碼')
+
+        html, mimetype = message.alternatives[0]
+        self.assertEqual(mimetype, 'text/html')
+        # 驗證碼要自成一個元素、沒有空白或連字號，點一下就能整組選取並複製
+        self.assertRegex(html, rf'<span[^>]*user-select:\s*all[^>]*>{code}</span>')
+        self.assertNotIn('confirm-email', message.body + html)
+
+    def test_correct_code_verifies_and_logs_in(self):
+        self.sign_up()
+        self.assertFalse(self.is_verified())
+        response = self.client.post(self.verify_url, {'code': self.sent_code()})
+        self.assertRedirects(response, reverse('onboarding'))
+        self.assertTrue(self.is_verified())
+
+    def test_wrong_code_shows_error_and_stays_unverified(self):
+        self.sign_up()
+        wrong = '000000' if self.sent_code() != '000000' else '111111'
+        response = self.client.post(self.verify_url, {'code': wrong})
+        self.assertContains(response, 'auth-form__error')
+        self.assertFalse(self.is_verified())
+
+    def test_three_wrong_codes_end_the_attempt(self):
+        self.sign_up()
+        code = self.sent_code()
+        wrong = '000000' if code != '000000' else '111111'
+        for _ in range(3):
+            response = self.client.post(self.verify_url, {'code': wrong})
+        self.assertRedirects(response, reverse('account_login'))
+        self.client.post(self.verify_url, {'code': code})
+        self.assertFalse(self.is_verified())
+
+    def test_resend_replaces_the_code(self):
+        self.sign_up()
+        cache.clear()
+        self.client.post(self.verify_url, {'action': 'resend'})
+        self.assertEqual(len(mail.outbox), 2)
+        response = self.client.post(self.verify_url, {'code': self.sent_code()})
+        self.assertRedirects(response, reverse('onboarding'))
+
+    def test_resend_button_disappears_after_two_resends(self):
+        self.sign_up()
+        self.assertContains(self.client.get(self.verify_url), 'value="resend"')
+        for _ in range(2):
+            cache.clear()
+            self.client.post(self.verify_url, {'action': 'resend'})
+        self.assertNotContains(self.client.get(self.verify_url), 'value="resend"')
+
+    def test_unverified_user_gets_a_new_code_when_logging_in(self):
+        self.sign_up()
+        self.client.logout()
+        cache.clear()
+        response = self.client.post(
+            reverse('account_login'), {'login': self.email, 'password': self.password}
+        )
+        self.assertRedirects(response, self.verify_url)
+        self.assertEqual(len(mail.outbox), 2)
+
+    def test_existing_email_is_not_revealed(self):
+        user = get_user_model().objects.create_user(
+            username='taken', email=self.email, password=self.password
+        )
+        EmailAddress.objects.create(user=user, email=self.email, verified=True, primary=True)
+        response = self.sign_up()
+        self.assertRedirects(response, self.verify_url)
+        self.assertContains(self.client.get(self.verify_url), self.email)
+        self.assertNotRegex(mail.outbox[0].body, r'(?m)^\d{6}$')

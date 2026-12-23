@@ -1,3 +1,4 @@
+from allauth.account.forms import ConfirmEmailVerificationCodeForm
 from django import forms
 from django.db import transaction
 
@@ -5,6 +6,20 @@ from .models import ClassGroup, Profile, Teacher
 
 NONE = 'none'
 NEW = 'new'
+
+
+class EmailCodeForm(ConfirmEmailVerificationCodeForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        code = self.fields['code']
+        code.label = '驗證碼'
+        code.error_messages['required'] = '請輸入信中的 6 位數驗證碼'
+        code.widget.attrs.update({
+            'inputmode': 'numeric',
+            'placeholder': '6 位數字',
+            'autofocus': True,
+            'class': 'auth-code',
+        })
 
 
 class OnboardingForm(forms.Form):

@@ -160,6 +160,15 @@ ACCOUNT_LOGIN_METHODS = {'email'}
 ACCOUNT_SIGNUP_FIELDS = ['email*', 'password1*', 'password2*']
 ACCOUNT_EMAIL_VERIFICATION = 'mandatory'
 ACCOUNT_UNIQUE_EMAIL = True
+# 註冊後在網頁輸入 6 位數驗證碼。不加連字號，使用者才能整組選取複製
+ACCOUNT_EMAIL_VERIFICATION_BY_CODE_ENABLED = True
+ACCOUNT_EMAIL_VERIFICATION_BY_CODE_FORMAT = {'numeric': True, 'length': 6, 'dashed': False}
+ACCOUNT_EMAIL_VERIFICATION_BY_CODE_MAX_ATTEMPTS = 3
+ACCOUNT_EMAIL_VERIFICATION_BY_CODE_TIMEOUT = 15 * 60
+ACCOUNT_EMAIL_VERIFICATION_SUPPORTS_RESEND = 2
+ACCOUNT_FORMS = {'confirm_email_verification_code': 'schedule.forms.EmailCodeForm'}
+# 各信件主旨已包含系統名稱，不再加上「[網站名稱]」
+ACCOUNT_EMAIL_SUBJECT_PREFIX = ''
 ACCOUNT_RATE_LIMITS = {
     'login_failed': '5/5m',
     'signup': '10/h',
