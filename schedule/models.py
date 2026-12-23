@@ -137,6 +137,15 @@ class Period(models.Model):
             return label
         return f'{label} {self.start_time:%H:%M}–{self.end_time:%H:%M}'
 
+    def clean(self):
+        if not self.start_time or not self.end_time:
+            return
+        overlap = Period.objects.filter(division=self.division).exclude(pk=self.pk).filter(
+            start_time__lt=self.end_time, end_time__gt=self.start_time,
+        ).first()
+        if overlap:
+            raise ValidationError(f'時間和「{overlap}」重疊')
+
 
 class Course(models.Model):
     term = models.ForeignKey(

@@ -191,9 +191,14 @@ class MyTimetableTests(TermData):
     def page_data(self, **query):
         return self.client.get(reverse('my_timetable'), query).context['data']
 
-    def save(self, *courses, term='115-1'):
+    def save(self, *courses, removed=(), term='115-1'):
         return self.client.post(
-            reverse('update_my_timetable'), {'term': term, 'course_ids': [course.pk for course in courses]}
+            reverse('update_my_timetable'), {
+                'term': term,
+                'course_ids': [course.pk for course in courses],
+                'removed_ids': [course.pk for course in removed],
+            },
+            headers={'X-Requested-With': 'XMLHttpRequest'},
         )
 
     def chosen(self):
@@ -218,7 +223,7 @@ class MyTimetableTests(TermData):
         self.assertEqual(self.save(self.course, self.elective).status_code, 200)
         self.assertEqual(self.save(self.next_course, self.next_elective, term='115-2').status_code, 200)
         self.assertEqual(self.chosen(), {'日文', '韓文'})
-        self.assertEqual(self.save(self.next_course, term='115-2').status_code, 200)
+        self.assertEqual(self.save(self.next_course, removed=[self.next_elective], term='115-2').status_code, 200)
         self.assertEqual(self.chosen(), {'日文'})
         self.assertEqual(self.page_data()['selectedIds'], sorted([self.course.pk, self.elective.pk]))
 
@@ -242,7 +247,14 @@ class MyTimetableTests(TermData):
         self.assertEqual(response.context['data']['courses'], [])
 
     def test_required_course_cannot_be_dropped(self):
-        self.assertEqual(self.save(self.elective).status_code, 400)
+        self.assertEqual(self.save(self.elective, removed=[self.course]).status_code, 400)
+        self.assertEqual(self.chosen(), set())
+
+    def test_section_chosen_in_another_tab_is_kept(self):
+        self.save(self.course, self.section_a)
+        response = self.save(self.course, self.elective)
+        self.assertEqual((response.json()['reload'], response.json()['missingGroups']), (True, []))
+        self.assertEqual(self.chosen(), {'英文寫作(A組)', '日文'})
 
     def test_two_sections_at_the_same_time_conflict(self):
         response = self.save(self.course, self.section_a, self.section_b)

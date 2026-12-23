@@ -70,7 +70,7 @@
               {% endfor %}
             </ol>
           {% else %}
-            <p class="agenda__empty">今天沒有課程</p>
+            <p class="agenda__empty">{% if day.number == today %}今天{% else %}這天{% endif %}沒有課程</p>
           {% endif %}
         </div>
       </details>

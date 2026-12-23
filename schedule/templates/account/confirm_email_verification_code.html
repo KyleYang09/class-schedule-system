@@ -49,10 +49,15 @@
 {% endblock %}
 
 {% block auth_foot %}
+  {% if user.is_authenticated %}
+  {# 已登入的人新增信箱時，取消不需要登出 #}
+  <p class="auth__foot"><a href="{% url 'account_email' %}">取消，返回信箱設定</a></p>
+  {% else %}
   {# 驗證完成前，登入和註冊頁都會導回這裡，所以要用登出來清除等待中的驗證 #}
   <form class="auth__foot" method="post" action="{% url 'account_logout' %}">
     {% csrf_token %}
     <input type="hidden" name="next" value="{% url 'account_login' %}">
     要重新註冊或換帳號？<button type="submit" class="link-button">返回登入</button>
   </form>
+  {% endif %}
 {% endblock %}

@@ -99,7 +99,7 @@ class OnboardingForm(forms.Form):
                 name = (data.get('new_teacher_name') or '').strip()
                 if not name:
                     self.add_error('new_teacher_name', '請輸入你的姓名')
-                elif Teacher.objects.filter(name__iexact=name).exists():
+                elif Teacher.objects.filter(name__iexact=name, is_approved=True).exists():
                     self.add_error(
                         'new_teacher_name',
                         '已有同名的教師，請從清單選擇；若是同名不同人，請在姓名後加註，例如「王小明（資工）」',
@@ -120,9 +120,11 @@ class OnboardingForm(forms.Form):
                 )
             choice = self.cleaned_data['teacher_choice']
             if choice == NEW:
-                teacher = Teacher.objects.create(
-                    name=self.cleaned_data['new_teacher_name'], is_approved=False, created_by=user
-                )
+                name = self.cleaned_data['new_teacher_name']
+                # 等待核准的姓名不在清單裡；同一位老師換一種方式註冊時，沿用先前新增的那一筆
+                teacher = Teacher.objects.filter(name__iexact=name, is_approved=False).first()
+                if teacher is None:
+                    teacher = Teacher.objects.create(name=name, is_approved=False, created_by=user)
             else:
                 teacher = Teacher.objects.get(pk=choice)
             return Profile.objects.create(user=user, role=role, teacher=teacher)

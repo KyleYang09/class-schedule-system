@@ -424,5 +424,6 @@ class DeployCommandTests(SimpleTestCase):
         self.assertEqual(
             config['buildCommand'],
             'if [ "$VERCEL_ENV" = "production" ]; then python manage.py import_timetable --check'
-            ' && python manage.py migrate --noinput && python manage.py import_timetable; fi',
+            ' && python manage.py migrate --noinput && python manage.py createcachetable'
+            ' && python manage.py import_timetable; fi',
         )

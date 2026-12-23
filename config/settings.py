@@ -31,6 +31,15 @@ if ON_VERCEL:
     # 這些標頭由 Vercel 覆寫，只有在它後面才能信任
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     ALLAUTH_TRUSTED_CLIENT_IP_HEADER = 'X-Real-IP'
+    # Vercel 會同時開多台伺服器，記憶體不共用；登入次數限制要存在資料庫才算得準
+    # 資料表由 vercel.json 的 createcachetable 建立
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+            'LOCATION': 'cache_table',
+            'OPTIONS': {'MAX_ENTRIES': 10000},
+        }
+    }
 
 INSTALLED_APPS = [
     'schedule',
@@ -170,9 +179,11 @@ ACCOUNT_EMAIL_VERIFICATION_SUPPORTS_CHANGE = 2
 ACCOUNT_FORMS = {'confirm_email_verification_code': 'schedule.forms.EmailCodeForm'}
 # 各信件主旨已包含系統名稱，不再加上「[網站名稱]」
 ACCOUNT_EMAIL_SUBJECT_PREFIX = ''
+# 同一間教室的人共用一個 IP，所以 IP 的上限要容得下整班；猜密碼由每個信箱的上限（key）擋下
 ACCOUNT_RATE_LIMITS = {
-    'login_failed': '5/5m',
-    'signup': '10/h',
+    'login': '100/m/ip',
+    'login_failed': '5/5m/key,60/5m/ip',
+    'signup': '200/h/ip',
     'request_login_code': '5/h',
 }
 

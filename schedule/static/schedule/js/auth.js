@@ -44,6 +44,8 @@
   }
 
   function reset() {
+    // 換頁動畫會把內容淡出；按上一頁從瀏覽器快取還原時，要讓內容重新出現
+    if (auth) auth.classList.remove('auth--leaving-forward', 'auth--leaving-back');
     forms.forEach(function (form) {
       var button = form.querySelector('button[type="submit"]');
       if (button && button.dataset.label) {

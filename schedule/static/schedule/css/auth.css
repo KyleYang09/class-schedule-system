@@ -12,8 +12,6 @@
 .auth__head h1 { font-size: 2rem; }
 .auth__head .meta { margin-top: var(--space-1); }
 
-.auth__messages { margin-bottom: var(--space-4); }
-.auth__messages .notice { margin-bottom: var(--space-2); }
 
 .auth__board { padding: var(--space-5); animation: auth-board-enter 0.48s cubic-bezier(.2,.7,.25,1) 0.04s both; }
 .auth__board > * { position: relative; }
@@ -162,7 +160,7 @@
 .auth__foot a { transition: color 0.18s ease, text-decoration-color 0.18s ease; }
 .auth__foot a:hover { color: var(--umber); }
 
-.auth__messages .notice { animation: auth-error-enter 0.3s ease both; }
+.auth .messages .notice { animation: auth-error-enter 0.3s ease both; }
 .auth-divider { animation: auth-rise 0.36s ease 0.2s both; }
 .auth__board > form:not(.auth-form) { animation: auth-rise 0.38s ease 0.24s both; }
 
@@ -209,6 +207,10 @@
   overflow-wrap: anywhere;
 }
 .auth-text { color: var(--ink); line-height: 1.7; }
+.auth-item + .auth-item { margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px dashed var(--stone); }
+.auth-item__name { font-weight: 800; overflow-wrap: anywhere; }
+.auth-item__state { color: var(--umber); font-size: 0.875rem; }
+.auth-item__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 
 
 .btn[aria-busy="true"] {

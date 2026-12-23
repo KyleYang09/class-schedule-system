@@ -21,6 +21,13 @@ class EmailCodeView(ConfirmEmailVerificationCodeView):
     def _change_form_invalid(self, form):
         return self.render_to_response(self.get_context_data(form=form))
 
+    def dispatch(self, request, *args, **kwargs):
+        response = super().dispatch(request, *args, **kwargs)
+        # 驗證完成後重新整理這一頁，allauth 會帶到信箱管理頁，改成回到課表
+        if request.method == 'GET' and request.user.is_authenticated and response.status_code == 302:
+            return redirect('my_timetable')
+        return response
+
 
 def selected_term(request):
     """網址沒有指定學期時用目前學期；還沒有匯入任何課表時為 None。"""
@@ -97,6 +104,7 @@ def class_timetable(request, pk=None):
 def teacher_timetable(request, pk=None):
     term = selected_term(request)
     approved = Q(is_approved=True)
+    # 還沒核准的教師只有本人看得到，否則本人的首頁會變成 404
     own = Q(profiles__user=request.user) if request.user.is_authenticated else Q(pk__in=[])
     return _timetable_page(
         request, pk, 'teacher', term,
@@ -206,6 +214,9 @@ def my_timetable(request):
 def update_my_timetable(request):
     if request.method != 'POST':
         return JsonResponse({'error': '請使用 POST 儲存課表。'}, status=405)
+    # 瀏覽器直接送出表單時不會帶課程清單，不能當成「全部退選」
+    if request.headers.get('X-Requested-With') != 'XMLHttpRequest':
+        return JsonResponse({'error': '課表沒有儲存，請回到課表頁按「儲存變更」。'}, status=400)
     profile = Profile.objects.select_related('class_group').filter(
         user=request.user, role=Profile.Role.STUDENT
     ).first()
@@ -214,19 +225,27 @@ def update_my_timetable(request):
 
     try:
         requested_ids = {int(value) for value in request.POST.getlist('course_ids')}
+        removed_ids = {int(value) for value in request.POST.getlist('removed_ids')}
         term = Term.objects.from_code(request.POST.get('term', ''))
     except (TypeError, ValueError, Term.DoesNotExist):
         return JsonResponse({'error': '課程資料無效，請重新整理後再試。'}, status=400)
 
-    if _selectable_courses(term).filter(pk__in=requested_ids).count() != len(requested_ids):
+    # 在 Python 比對而不是用 pk__in 查詢，超出資料庫整數範圍的編號才不會變成 500
+    if requested_ids - set(_selectable_courses(term).values_list('id', flat=True)):
         return JsonResponse({'error': '部分課程已不存在，請重新整理課表。'}, status=400)
 
-    required_ids = student_courses(request.user, profile, term).required_ids
-    if required_ids - requested_ids:
-        return JsonResponse({'error': '必修課程不可退選，請保留所有必修課程。'}, status=400)
+    before = student_courses(request.user, profile, term)
+    locked_ids = before.required_ids & removed_ids
+    if locked_ids:
+        names = '、'.join(Course.objects.filter(pk__in=locked_ids).values_list('name', flat=True))
+        return JsonResponse({'error': f'「{names}」是必修課，不能退選。請重新整理頁面後再試。'}, status=400)
+
+    # 打開頁面後才加入的課，學生沒看過也沒按移除，不能當成退選
+    unseen_ids = before.selected_ids - requested_ids - removed_ids
+    selected_ids = requested_ids | unseen_ids
 
     overlaps = {}
-    slots = Slot.objects.filter(course_id__in=requested_ids).select_related(
+    slots = Slot.objects.filter(course_id__in=selected_ids).select_related(
         'course', 'period'
     )
     for slot in slots:
@@ -243,23 +262,30 @@ def update_my_timetable(request):
     ]
     if conflicts:
         return JsonResponse({
-            'error': '課表有時段衝突，請調整選課後再儲存。',
+            'error': (
+                '課程資料在你編輯時更新了，和目前的選課衝堂，請重新整理頁面後再調整。' if unseen_ids
+                else '課表有時段衝突，請調整選課後再儲存。'
+            ),
             'conflicts': conflicts,
         }, status=409)
 
-    chosen_ids = requested_ids - required_ids
+    chosen_ids = selected_ids - before.required_ids
     with transaction.atomic():
         choices = CourseOverride.objects.filter(user=request.user, course__term=term)
         choices.exclude(course_id__in=chosen_ids).delete()
         for course_id in chosen_ids:
             CourseOverride.objects.get_or_create(user=request.user, course_id=course_id)
 
+    if unseen_ids:
+        messages.success(request, '課表已儲存。課程資料在你編輯時有更新，請確認下面的課表。')
     chosen = student_courses(request.user, profile, term)
     return JsonResponse({
         'ok': True,
         'selectedIds': sorted(chosen.selected_ids),
         'missingGroups': chosen.missing_groups,
+        'reload': bool(unseen_ids),
     })
+
 
 @login_required
 def onboarding(request):

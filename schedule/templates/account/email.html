@@ -1,0 +1,43 @@
+{% extends "account/auth_base.html" %}
+
+{% block auth_title %}信箱{% endblock %}
+{% block heading %}信箱{% endblock %}
+{% block lead %}主要信箱用來登入和接收通知{% endblock %}
+
+{% block auth_body %}
+  {% for address in emailaddresses %}
+    <div class="auth-item">
+      <p class="auth-item__name">{{ address.email }}</p>
+      <p class="auth-item__state">{% if address.primary %}主要信箱・{% endif %}{% if address.verified %}已驗證{% else %}尚未驗證{% endif %}</p>
+      {% if not address.primary or not address.verified %}
+        <form class="auth-item__actions" method="post" action="{% url 'account_email' %}">
+          {% csrf_token %}
+          <input type="hidden" name="email" value="{{ address.email }}">
+          {% if not address.verified %}<button type="submit" class="btn btn--quiet" name="action_send">寄送驗證碼</button>{% endif %}
+          {% if not address.primary %}
+            <button type="submit" class="btn btn--quiet" name="action_primary">設為主要</button>
+            <button type="submit" class="btn btn--quiet" name="action_remove">移除</button>
+          {% endif %}
+        </form>
+      {% endif %}
+    </div>
+  {% empty %}
+    <p class="auth-text">這個帳號還沒有信箱。新增後才能重設密碼。</p>
+  {% endfor %}
+
+  {% if can_add_email %}
+    <form class="auth-form auth-form--after-hint" method="post" action="{% url 'account_email' %}" novalidate>
+      {% csrf_token %}
+      {% if form.non_field_errors %}
+        <div class="auth-form__alert" role="alert" tabindex="-1">
+          {% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+        </div>
+      {% endif %}
+
+      {% include "account/_fields.html" %}
+      <button type="submit" class="btn auth-form__submit" name="action_add">新增信箱</button>
+    </form>
+  {% endif %}
+{% endblock %}
+
+{% block auth_foot %}{% include 'account/_settings_foot.html' %}{% endblock %}
