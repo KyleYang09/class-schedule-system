@@ -1,7 +1,14 @@
+import json
 from dataclasses import replace
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
+from django.core.management import CommandError, call_command
 from django.test import SimpleTestCase
 
+from .ntub import client
 from .ntub.dataset import (
     DataError, base_name, build, check, diff, dumps, five_year_teachers, short_class_name, verify_against_grid,
 )
@@ -354,3 +361,120 @@ class DiffTests(SimpleTestCase):
 
     def test_first_run_has_no_old_data(self):
         self.assertEqual(len(diff(None, build_one_term(raw())).added), 1)
+
+
+class FakeSchool:
+    """假的學校網站：依送出的表單回傳頁面，並記下每個連線送出的步驟。"""
+
+    def __init__(self, course_term='1'):
+        self.course_term = course_term
+        self.steps = {}
+
+    def __call__(self, form, values):
+        steps = self.steps.setdefault(id(form), [])
+        self.forms = getattr(self, 'forms', []) + [form]
+        steps.append(values and {key: value for key, value in values.items() if value})
+        term = (values or {}).get('txtTerm', '1')
+        target = (values or {}).get('__EVENTTARGET')
+        fields = (
+            f'<input type="hidden" name="__VIEWSTATE" value="state{len(steps)}" />'
+            f'<input name="txtYear" type="text" value="115" /><input name="txtTerm" type="text" value="{term}" />'
+            + self.select('ddlEdu', {'-1': '請選擇', '7': '7 五專'}, (values or {}).get('ddlEdu'))
+            + self.select('ddlDept', {'-1': '請選擇'} | ({'563': '五專資訊管理科'} if target else {}), (values or {}).get('ddlDept'))
+        )
+        if form.url == client.SEARCH_URL and target == '':
+            row = course_row('五專資管三年甲班', '50630A', '15', '5063', '導論', '1234 王小明', '102/A4708 電708', '專必')
+            return fields + course_page(row.replace("'115','1'", f"'115','{self.course_term}'"))
+        if form.url == client.CLASS_URL:
+            fields += self.select('ddlClass', {'-1': '請選擇', '50630A': '五專資管三年甲班'}, None)
+            if target == '':
+                return fields + grid_page({'第二節': {1: grid_entry('15', '導論', '王小明', '電708')}})
+        return fields
+
+    @staticmethod
+    def select(name, options, selected):
+        return f'<select name="{name}">' + ''.join(
+            f'<option {"selected=" + chr(34) + "selected" + chr(34) + " " if value == selected else ""}value="{value}">{text}</option>'
+            for value, text in options.items()
+        ) + '</select>'
+
+    def fetch(self, term):
+        with patch.object(client.SchoolForm, '_request', autospec=True, side_effect=self):
+            return client.fetch_term(term)
+
+
+class ClientTests(SimpleTestCase):
+    def test_returns_courses_and_class_grids(self):
+        courses, grids = FakeSchool().fetch('115-1')
+        self.assertEqual([course.name for course in courses], ['導論'])
+        self.assertEqual(grids, {'五專資管三年甲班': {('15', 1, 2, '王小明')}})
+        self.assertEqual(len(verify_against_grid(courses, grids)), 1)
+
+    def test_term_is_submitted_before_searching(self):
+        school = FakeSchool(course_term='2')
+        with self.assertRaises(PageFormatError):  # 班級課表仍是第 1 學期
+            school.fetch('115-2')
+        searches = [steps for steps in school.steps.values() if steps[-1] and 'btnSearch' in steps[-1]]
+        self.assertEqual(len(searches), 1)
+        first, *steps = searches[0]
+        self.assertIsNone(first)
+        self.assertEqual([step.get('__EVENTTARGET', '') for step in steps], ['txtTerm', 'ddlEdu', 'ddlDept', ''])
+        self.assertEqual({step['txtTerm'] for step in steps}, {'2'})
+        # 每一步都要帶上一頁的隱藏欄位
+        self.assertEqual([step['__VIEWSTATE'] for step in steps], ['state1', 'state2', 'state3', 'state4'])
+        self.assertEqual((steps[-1]['ddlDept'], steps[-1]['ddlClass']), ('563', '-1'))
+
+    def test_courses_of_another_term_are_rejected(self):
+        with self.assertRaises(PageFormatError):
+            FakeSchool(course_term='2').fetch('115-1')
+
+
+class FetchCommandTests(SimpleTestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        patcher = patch('schedule.management.commands.fetch_timetable.DATA_DIR', self.directory)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def school(self, count):
+        courses = [raw(f'課程{number}', str(number), [(1, number)]) for number in range(1, count + 1)]
+        grids = {'五專資管三年甲班': {(str(number), 1, number, '王小明') for number in range(1, count + 1)}}
+        return courses, grids
+
+    def run_command(self, results, **options):
+        output = StringIO()
+        with patch('schedule.management.commands.fetch_timetable.fetch_term', side_effect=results):
+            call_command('fetch_timetable', stdout=output, **options)
+        return output.getvalue()
+
+    def saved_counts(self):
+        return {
+            path.name: len(json.loads(path.read_text(encoding='utf-8'))['courses'])
+            for path in sorted(self.directory.glob('*.json'))
+        }
+
+    def test_writes_both_terms_and_prints_changes(self):
+        output = self.run_command([self.school(3), self.school(2)])
+        self.assertEqual(self.saved_counts(), {'115-1.json': 3, '115-2.json': 2})
+        self.assertIn('課程3', output)
+        output = self.run_command([self.school(3), self.school(3)])
+        self.assertIn('115-1：沒有變動', output)
+        self.assertIn('新增 1', output)
+
+    def test_any_failure_keeps_old_files(self):
+        self.run_command([self.school(3), self.school(3)])
+        courses, grids = self.school(4)
+        for second in (TimeoutError('timed out'), PageFormatError('改版'), (courses, {'五專資管三年甲班': set()})):
+            with self.subTest(second=str(second)[:20]), self.assertRaises(CommandError):
+                self.run_command([self.school(4), second])
+            self.assertEqual(self.saved_counts(), {'115-1.json': 3, '115-2.json': 3})
+
+    def test_large_drop_needs_force(self):
+        self.run_command([self.school(10), self.school(10)])
+        with self.assertRaisesMessage(CommandError, '--force'):
+            self.run_command([self.school(7), self.school(10)])
+        self.assertEqual(self.saved_counts()['115-1.json'], 10)
+        self.run_command([self.school(7), self.school(10)], force=True)
+        self.assertEqual(self.saved_counts()['115-1.json'], 7)

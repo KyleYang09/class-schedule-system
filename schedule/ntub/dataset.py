@@ -4,7 +4,9 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import date
+from pathlib import Path
 
+DATA_DIR = Path(__file__).resolve().parent.parent / 'data'
 TERM_STARTS = {'115-1': '2026-08-01', '115-2': '2027-02-01'}
 FIVE_YEAR = '7'
 NIGHT_PROGRAMS = set('EGORS')
