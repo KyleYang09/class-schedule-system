@@ -268,7 +268,7 @@ python manage.py migrate
    [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((((Get-Clipboard) -join '') -replace '\s','')))
    ```
 
-3. 輸出的文字裡有一行 6 位數字，輸入到網頁的「輸入驗證碼」頁面。重設密碼信則是複製 `http` 開頭的整行連結到瀏覽器開啟。
+3. 輸出的文字裡有一行 `Verification code:`，把後面的 6 位數字輸入到網頁的「輸入驗證碼」頁面。重設密碼信則是複製 `http` 開頭的整行連結到瀏覽器開啟。
 
 不想這麼麻煩：進 admin 的「電子郵件地址」，找到該帳號，勾選「已驗證」後儲存（只在開發階段使用）。
 

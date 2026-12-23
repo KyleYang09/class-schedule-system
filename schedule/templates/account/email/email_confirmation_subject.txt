@@ -1,1 +1,1 @@
-{{ code }} 是你的課表維護系統驗證碼
+{{ code }} 是你的課表維護系統驗證碼（Verification code）

@@ -11,6 +11,7 @@ from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
+from django.utils.html import strip_tags
 from allauth.account.models import EmailAddress
 from dotenv import dotenv_values
 
@@ -402,7 +403,7 @@ class EmailCodeVerificationTests(TestCase):
         })
 
     def sent_code(self):
-        return re.search(r'^\d{6}$', mail.outbox[-1].body, re.MULTILINE).group()
+        return re.search(r'^Verification code: (\d{6})$', mail.outbox[-1].body, re.MULTILINE)[1]
 
     def is_verified(self):
         return EmailAddress.objects.get(email=self.email).verified
@@ -423,13 +424,24 @@ class EmailCodeVerificationTests(TestCase):
         self.sign_up()
         message = mail.outbox[0]
         code = self.sent_code()
-        self.assertEqual(message.subject, f'{code} 是你的課表維護系統驗證碼')
+        self.assertEqual(message.subject, f'{code} 是你的課表維護系統驗證碼（Verification code）')
 
         html, mimetype = message.alternatives[0]
         self.assertEqual(mimetype, 'text/html')
         # 驗證碼要自成一個元素、沒有空白或連字號，點一下就能整組選取並複製
         self.assertRegex(html, rf'<span[^>]*user-select:\s*all[^>]*>{code}</span>')
         self.assertNotIn('confirm-email', message.body + html)
+
+    def test_email_wording_lets_gmail_detect_the_code(self):
+        # Gmail App 靠內文判斷要不要顯示「Copy code」按鈕：英文標籤要緊接驗證碼，並註明時效與一次性
+        self.sign_up()
+        message = mail.outbox[0]
+        code = self.sent_code()
+        html_text = ' '.join(strip_tags(message.alternatives[0][0]).split())
+        self.assertIn(f'Verification code: {code}', html_text)
+        for body in (message.body, html_text):
+            self.assertIn('This code is valid for 15 minutes and can only be used once.', body)
+            self.assertEqual(re.findall(r'\d{4,}', body), [code])
 
     def test_correct_code_verifies_and_logs_in(self):
         self.sign_up()
@@ -489,4 +501,4 @@ class EmailCodeVerificationTests(TestCase):
         response = self.sign_up()
         self.assertRedirects(response, self.verify_url)
         self.assertContains(self.client.get(self.verify_url), self.email)
-        self.assertNotRegex(mail.outbox[0].body, r'(?m)^\d{6}$')
+        self.assertNotRegex(mail.outbox[0].body, r'Verification code|\b\d{6}\b')

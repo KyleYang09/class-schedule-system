@@ -1,8 +1,9 @@
 您好：
 
-請在課表維護系統的網頁輸入這組驗證碼，完成信箱驗證：
+請在課表維護系統的網頁輸入這組驗證碼，完成信箱驗證。
 
-{{ code }}
+Verification code: {{ code }}
 
-驗證碼 15 分鐘內有效。請勿提供給任何人。
+This code is valid for 15 minutes and can only be used once.
+驗證碼 15 分鐘內有效，只能使用一次。請勿提供給任何人。
 若你沒有註冊課表維護系統，請忽略這封信。
