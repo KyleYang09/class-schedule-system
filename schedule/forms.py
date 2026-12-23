@@ -76,7 +76,7 @@ class OnboardingForm(forms.Form):
         super().__init__(*args, **kwargs)
         self.fields['class_choice'].choices = [
             ('', '請選擇班級'),
-            *[(str(group.pk), group.name) for group in ClassGroup.objects.all()],
+            *[(str(group.pk), group.name) for group in ClassGroup.objects.filter(kind=ClassGroup.Kind.REGULAR)],
             (NONE, '我不在列表中'),
         ]
         self.fields['teacher_choice'].choices = [
