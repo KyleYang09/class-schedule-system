@@ -275,6 +275,16 @@ class ImportTermTests(TestCase):
         self.assertNotEqual(Course.objects.get().pk, old.pk)
         self.assertFalse(CourseOverride.objects.exists())
 
+    def test_reused_serial_of_another_section_is_a_different_course(self):
+        # 學校同一門課的各組用同一個開課代碼
+        section_a = course_data('52', '中英筆譯(上)(A組)', code='50933071', choice_group='中英筆譯(上)')
+        section_b = course_data('53', '中英筆譯(上)(B組)', code='50933071', choice_group='中英筆譯(上)')
+        import_term(term_data(section_a, section_b))
+        self.student(Course.objects.get(name__contains='A組'))
+        result = import_term(term_data({**section_b, 'serial': '52'}))
+        self.assertEqual((result.created, result.removed, result.removed_choices), (1, 2, 1))
+        self.assertFalse(CourseOverride.objects.exists())
+
     def test_removed_course_disappears_with_its_choices_only(self):
         import_term(term_data(course_data('1'), course_data('2', '日文')))
         self.student(*Course.objects.all())

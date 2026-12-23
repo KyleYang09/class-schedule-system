@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 
@@ -227,6 +228,14 @@ class Slot(models.Model):
                 violation_error_message='這門課在這個時段已經有紀錄',
             ),
         ]
+
+    def clean(self):
+        # 進修部節次只顯示在教師課表，放進五專班級會讓學生的課表漏掉這節課
+        if (
+            self.course_id and self.period_id and self.period.division == Period.Division.NIGHT
+            and self.course.class_group.kind != ClassGroup.Kind.EXTERNAL
+        ):
+            raise ValidationError({'period': '五專班級只能用日間節次，晚上的課請選日間第 11 節以後'})
 
     def __str__(self):
         return f'{self.course}　{self.get_weekday_display()} {self.period}'

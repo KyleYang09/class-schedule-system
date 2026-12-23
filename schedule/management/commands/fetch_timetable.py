@@ -41,8 +41,12 @@ class Command(BaseCommand):
                 )
         DATA_DIR.mkdir(exist_ok=True)
         for term, data in updated.items():
-            self.report(term, diff(previous[term], data), len(data['courses']))
             (DATA_DIR / f'{term}.json').write_text(dumps(data), encoding='utf-8', newline='\n')
+        # 輸出導向檔案時，Windows 的 cp950 印不出部分罕用字
+        if hasattr(self.stdout, 'reconfigure'):
+            self.stdout.reconfigure(errors='replace')
+        for term, data in updated.items():
+            self.report(term, diff(previous[term], data), len(data['courses']))
             for line in low_enrolment(data, fetched[term]):
                 self.stdout.write(self.style.WARNING(f'  請確認是不是全班必修（README「更新課表」）：{line}'))
 

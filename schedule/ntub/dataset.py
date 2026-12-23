@@ -38,6 +38,11 @@ def base_name(name):
     return name[:match.start()] + name[match.end():], f'{match[1]}組'
 
 
+def section_key(course):
+    """同一班裡認定是不是同一門課。各組的開課代碼相同，學校重編序號時要靠組別分辨。"""
+    return course['serial'], course['code'], base_name(course['name'])[1]
+
+
 def short_class_name(name):
     if not name.startswith('五專'):
         return name, 'external'
@@ -307,7 +312,7 @@ def _describe(course):
 def diff(old, new):
     def index(data):
         return {
-            (course['class'], course['serial'], course['code']): course
+            (course['class'], *section_key(course)): course
             for course in (data or {'courses': []})['courses']
         }
 

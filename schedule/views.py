@@ -152,6 +152,8 @@ def my_timetable(request):
         Q(courses__term=term) | Q(pk=profile.class_group_id)
     ).distinct()
     courses = _selectable_courses(term).select_related('class_group').prefetch_related('teachers', 'slots__room')
+    periods = list(Period.objects.filter(division=Period.Division.DAY))
+    shown = {period.pk for period in periods}
     data = {
         'periods': [
             {
@@ -162,7 +164,7 @@ def my_timetable(request):
                 'breakLabel': row['break_label'],
                 'breakTime': row['break_time'],
             }
-            for row in period_rows(list(Period.objects.filter(division=Period.Division.DAY)))
+            for row in period_rows(periods)
         ],
         'classes': [{'id': c.id, 'name': c.name} for c in classes],
         'weekdays': [{'number': n, 'label': label} for n, label in Weekday.choices],
@@ -177,7 +179,7 @@ def my_timetable(request):
                 'choiceGroup': course.choice_group,
                 'slots': [
                     {'day': s.weekday, 'period': s.period_id, 'room': s.room.name}
-                    for s in course.slots.all()
+                    for s in course.slots.all() if s.period_id in shown
                 ],
             }
             for course in courses

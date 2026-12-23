@@ -7,7 +7,7 @@ from datetime import date, time
 from django.db import transaction
 
 from .models import ClassGroup, Course, CourseOverride, Period, Room, Slot, Teacher, Term
-from .ntub.dataset import DATA_DIR, KINDS, DataError, check, dumps
+from .ntub.dataset import DATA_DIR, KINDS, DataError, check, dumps, section_key
 
 DAY = Period.Division.DAY
 NIGHT = Period.Division.NIGHT
@@ -142,10 +142,13 @@ def import_term(data):
     Teacher.objects.filter(pk__in=[t.pk for t in teachers.values() if not t.is_approved]).update(is_approved=True)
     rooms = _by_name(Room, (course['room'] for course in data['courses']))
 
-    # 序號相同但開課代碼不同，是學校把序號給了別的課，不能沿用原本的紀錄
-    wanted = {(classes[item['class']].pk, item['serial'], item['code']): item for item in data['courses']}
+    # 序號相同但開課代碼或組別不同，是學校把序號給了別的課，不能沿用原本的紀錄
+    wanted = {(classes[item['class']].pk, *section_key(item)): item for item in data['courses']}
     imported = Course.objects.filter(term=term).exclude(serial='')
-    existing = {(course.class_group_id, course.serial, course.code): course for course in imported}
+    existing = {
+        (course.class_group_id, *section_key({'serial': course.serial, 'code': course.code, 'name': course.name})): course
+        for course in imported
+    }
     removed = [course.pk for key, course in existing.items() if key not in wanted]
     result = ImportResult(data['term'], removed=len(removed))
     result.removed_choices = CourseOverride.objects.filter(course_id__in=removed).count()
@@ -156,8 +159,7 @@ def import_term(data):
     for key, item in wanted.items():
         course = existing.get(key)
         if course is None:
-            class_group_id, serial, code = key
-            course = Course(term=term, class_group_id=class_group_id, serial=serial, code=code)
+            course = Course(term=term, class_group_id=key[0], serial=item['serial'], code=item['code'])
             new.append(course)
         elif any(getattr(course, name) != item[source] for name, source in fields.items()):
             changed.append(course)
@@ -169,7 +171,7 @@ def import_term(data):
     ids = {
         (course.class_group_id, course.serial): course.pk for course in imported.all()
     }
-    items = {ids[class_group_id, serial]: item for (class_group_id, serial, _), item in wanted.items()}
+    items = {ids[key[0], item['serial']]: item for key, item in wanted.items()}
     touched = {course.pk for course in changed}
     touched |= _sync_links(
         Course.teachers.through,

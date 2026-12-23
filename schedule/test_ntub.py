@@ -1,6 +1,6 @@
 import json
 from dataclasses import replace
-from io import StringIO
+from io import BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -396,6 +396,11 @@ class DiffTests(SimpleTestCase):
         changes = diff(old, new)
         self.assertEqual((len(changes.added), len(changes.removed), changes.changed), (1, 1, []))
 
+    def test_reused_serial_of_another_section_is_remove_and_add(self):
+        old = build_one_term(raw('英文寫作(A組)'))
+        changes = diff(old, build_one_term(raw('英文寫作(B組)')))
+        self.assertEqual((len(changes.added), len(changes.removed), changes.changed), (1, 1, []))
+
     def test_first_run_has_no_old_data(self):
         self.assertEqual(len(diff(None, build_one_term(raw())).added), 1)
 
@@ -507,6 +512,20 @@ class FetchCommandTests(SimpleTestCase):
         output = self.run_command([(courses, grids), self.school(3)])
         self.assertIn('請確認是不是全班必修（README「更新課表」）：資管三甲 課程4：12 人', output)
         self.assertEqual(output.count('請確認'), 1)
+
+    def test_names_the_terminal_cannot_print_do_not_stop_the_update(self):
+        courses, grids = self.school(2)
+        courses[0] = replace(courses[0], teachers=[('9999', '吳國鳯')])
+        grids = {name: {(*entry[:3], '吳國鳯' if entry[0] == '1' else entry[3]) for entry in entries}
+                 for name, entries in grids.items()}
+        output = TextIOWrapper(BytesIO(), encoding='cp950')
+        with patch(
+            'schedule.management.commands.fetch_timetable.fetch_term', side_effect=[(courses, grids), self.school(3)],
+        ):
+            call_command('fetch_timetable', stdout=output)
+        self.assertEqual(self.saved_counts(), {'115-1.json': 2, '115-2.json': 3})
+        output.seek(0)
+        self.assertIn('吳國?', output.read())
 
     def test_any_failure_keeps_old_files(self):
         self.run_command([self.school(3), self.school(3)])

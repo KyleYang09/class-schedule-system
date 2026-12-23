@@ -2,6 +2,7 @@ from datetime import date, time
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -258,6 +259,20 @@ class MyTimetableTests(TermData):
         self.assertEqual([item['name'] for item in data['classes']], ['資工一甲', '資工二甲'])
         groups = {course['name']: course['choiceGroup'] for course in data['courses']}
         self.assertEqual((groups['英文寫作(A組)'], groups['日文']), ('英文寫作', ''))
+
+    def test_page_only_uses_periods_it_shows(self):
+        self.slot(self.course, 2, self.n11)
+        data = self.page_data()
+        shown = {period['id'] for period in data['periods']}
+        used = {slot['period'] for course in data['courses'] for slot in course['slots']}
+        self.assertLessEqual(used, shown)
+
+    def test_five_year_class_cannot_use_night_periods(self):
+        slot = Slot(course=self.course, weekday=2, period=self.n11, room=self.room_a)
+        with self.assertRaisesMessage(ValidationError, '五專班級只能用日間節次'):
+            slot.full_clean()
+        slot.course = self.external_course
+        slot.full_clean()
 
     def test_own_class_is_selectable_without_courses(self):
         self.next_course.delete()
