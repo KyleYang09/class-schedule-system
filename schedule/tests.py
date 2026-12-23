@@ -8,7 +8,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core import mail
 from django.core.cache import cache
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
@@ -395,39 +395,25 @@ class EmptyDatabaseTests(TestCase):
                 self.assertEqual(self.client.get(url).status_code, 200)
 
 
-@override_settings(DEBUG=True)
 class SeedCommandTests(TestCase):
     def run_seed(self):
-        call_command('seed_demo_data', stdout=StringIO())
+        with patch('schedule.management.commands.seed_demo_data.import_all', return_value=[]) as import_all:
+            call_command('seed_demo_data', stdout=StringIO())
+        return import_all
 
-    def test_creates_demo_data(self):
+    @override_settings(DEBUG=True)
+    def test_imports_timetable_and_creates_local_admin(self):
+        self.run_seed().assert_called_once_with()
+        admin = get_user_model().objects.get(username='admin')
+        self.assertTrue(admin.is_superuser)
         self.run_seed()
-        # 6 個示範班級各 5 門課，加上資管三甲的 11 門課與 9 位授課教師
-        self.assertEqual(ClassGroup.objects.count(), 7)
-        self.assertEqual(Teacher.objects.count(), 19)
-        self.assertEqual(Course.objects.count(), 41)
-        self.assertTrue(Period.objects.filter(number=1, start_time=time(8, 15)).exists())
-
-    def test_can_be_run_twice_without_duplicates(self):
-        self.run_seed()
-        counts = (Course.objects.count(), Slot.objects.count(), Period.objects.count())
-        self.run_seed()
-        self.assertEqual(counts, (Course.objects.count(), Slot.objects.count(), Period.objects.count()))
-
-    def test_every_course_has_at_least_one_slot(self):
-        self.run_seed()
-        self.assertFalse(Course.objects.filter(slots__isnull=True).exists())
-
-    def test_seeded_data_has_a_weekend_class(self):
-        self.run_seed()
-        self.assertTrue(Slot.objects.filter(weekday__gte=6).exists())
+        self.assertEqual(get_user_model().objects.count(), 1)
 
     @override_settings(DEBUG=False)
     def test_refuses_to_run_outside_debug(self):
-        from django.core.management.base import CommandError
-
         with self.assertRaises(CommandError):
             self.run_seed()
+        self.assertFalse(get_user_model().objects.exists())
 
 
 class EnvExampleTests(SimpleTestCase):
