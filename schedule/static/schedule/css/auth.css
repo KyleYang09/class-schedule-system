@@ -151,47 +151,6 @@
 .auth--leaving-back .auth__foot { animation: auth-fade-right 0.24s ease both; }
 .auth--leaving-back .auth__board { animation: auth-fade-right 0.28s cubic-bezier(.4,0,.8,.4) both; }
 
-.auth-steps {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  counter-reset: step;
-}
-.auth-steps li {
-  position: relative;
-  min-height: 44px;
-  padding: var(--space-2) 0 var(--space-2) 56px;
-  counter-increment: step;
-  line-height: 1.5;
-}
-.auth-steps li + li { margin-top: var(--space-3); }
-.auth-steps li { animation: auth-rise 0.42s cubic-bezier(.2,.7,.25,1) both; }
-.auth-steps li:nth-child(1) { animation-delay: 0.05s; }
-.auth-steps li:nth-child(2) { animation-delay: 0.15s; }
-.auth-steps li:nth-child(3) { animation-delay: 0.25s; }
-.auth-steps li::before {
-  content: counter(step);
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 44px;
-  height: 44px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--paper);
-  color: var(--ink);
-  border-radius: var(--radius);
-  box-shadow: 3px 3px 0 var(--shade);
-  font-size: 1.375rem;
-  font-weight: 900;
-  font-variant-numeric: tabular-nums;
-  animation: auth-step-pop 0.4s cubic-bezier(.2,.8,.3,1.2) both;
-}
-.auth-steps li:nth-child(1)::before { animation-delay: 0.12s; }
-.auth-steps li:nth-child(2)::before { animation-delay: 0.22s; }
-.auth-steps li:nth-child(3)::before { animation-delay: 0.32s; }
-
 .auth-hint {
   margin-top: var(--space-5);
   padding-top: var(--space-4);
@@ -226,7 +185,6 @@
   letter-spacing: 0.04em;
   overflow-wrap: anywhere;
 }
-.auth-email--inline { display: inline; margin: 0; padding: 0 var(--space-1); border: 0; font-size: inherit; }
 .auth-text { color: var(--ink); line-height: 1.7; }
 
 
@@ -261,10 +219,6 @@
   25% { transform: translateX(-4px); }
   50% { transform: translateX(4px); }
   75% { transform: translateX(-2px); }
-}
-@keyframes auth-step-pop {
-  from { opacity: 0; transform: scale(0.76); }
-  to { opacity: 1; transform: scale(1); }
 }
 @keyframes auth-fade-left {
   to { opacity: 0; transform: translateX(-18px); }
@@ -334,3 +288,16 @@
 @media (max-width: 380px) {
   .choice-list { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* 信箱驗證碼 */
+.auth-form input.auth-code:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]) {
+  min-height: 60px;
+  text-align: center;
+  font-size: 1.75rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.2em;
+  text-indent: 0.2em;
+}
+.auth-form input.auth-code::placeholder { font-size: 1rem; font-weight: 400; letter-spacing: 0.08em; color: var(--umber); }
+.auth-resend { margin-top: var(--space-4); }
