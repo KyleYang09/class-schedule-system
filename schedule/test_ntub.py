@@ -1,0 +1,352 @@
+from dataclasses import replace
+
+from django.test import SimpleTestCase
+
+from .ntub.dataset import (
+    DataError, base_name, build, check, diff, dumps, five_year_teachers, short_class_name, verify_against_grid,
+)
+from .ntub.parse import PageFormatError, RawCourse, parse_class_grid, parse_courses
+
+COURSE_HEADER = '<tr class="tableHeaderColor">' + ''.join(
+    f'<td width="80">{title}</td>' for title in (
+        '開課班級', '開課序號', '開課代碼', '科目名稱', '任課老師', '上課時間/地點', '學分數', '時數', '上限/已選人數', '選修別',
+    )
+) + '</tr>'
+
+
+def course_row(class_name, class_code, serial, code, name, teachers, place, category):
+    cells = [
+        class_name, serial, code,
+        f'''<a href="javascript:ConnectCos_Short('115','1','{class_code}','{serial}','{code}');">{name}</a>''',
+        teachers, place, '3.0', '3.0', '50/48', category,
+    ]
+    return '<tr>' + ''.join(
+        f'<td width="80" valign="top"><p style="margin: 3px;"><label>\r\n   {cell}</label></p></td>' for cell in cells
+    ) + '</tr>'
+
+
+def course_page(*rows):
+    return (
+        '<html><select name="ddlDept"><option value="1">五專</option></select><table><tr><td><table>'
+        f'{COURSE_HEADER}</table></td></tr>'
+        + ''.join(f'<tr><td><table>{row}</table></td></tr>' for row in rows) + '</table></html>'
+    )
+
+
+def grid_entry(serial, name, *lines):
+    link = f'''<a href="javascript:ConnectCos_Short('115','1','50630A','{serial}','50635330');">{name}</a>'''
+    return link + '<br>' + ''.join(f'{line}<br>' for line in lines)
+
+
+def grid_page(rows, class_name='五專資管三年甲班'):
+    """rows：{節次文字: {星期: 內容}}"""
+    body = ''.join(
+        f"<tr>\n<td width='9%'>{label}<br>08:10<br>09:00</td>\n"
+        + ''.join(f"<td id='bgContent1'>{cells.get(day, '')}</td>\n" for day in range(1, 8)) + '</tr>\n'
+        for label, cells in rows.items()
+    )
+    return (
+        f'<span id="lblClass">{class_name}</span>'
+        f"<table id='bgBase' width=96%>\n<tr bgcolor='#dcdcdc'>\n<td>節次</td><td>一</td></tr>\n{body}</table>"
+    )
+
+
+class ParseTests(SimpleTestCase):
+    def test_course_row_becomes_raw_course(self):
+        page = course_page(course_row(
+            '五專資管三年甲班', '50630A', '15', '50635330', '資訊管理導論', '1234 王小明,A057 李&nbsp;小華',
+            '102 103 312/A4708 電708(承曦樓)', '專必',
+        ))
+        self.assertEqual(parse_courses(page, '7'), [RawCourse(
+            edu='7', class_name='五專資管三年甲班', class_code='50630A', serial='15', code='50635330',
+            name='資訊管理導論', teachers=[('1234', '王小明'), ('A057', '李 小華')],
+            slots=[(1, 2), (1, 3), (3, 12)], room='電708(承曦樓)', category='專必',
+        )])
+
+    def test_course_without_time_teacher_or_room(self):
+        page = course_page(
+            course_row('五專資管三年甲班', '50630A', '0', 'ntcb0001', '導師滿意度', '', '/', '通必'),
+            course_row('四技資管一年甲班', '40610A', '5', '4061', '程式設計', '1234 王小明', '507 508/', '專必'),
+        )
+        first, second = parse_courses(page, '7')
+        self.assertEqual((first.teachers, first.slots, first.room), ([], [], ''))
+        self.assertEqual((second.slots, second.room), ([(5, 7), (5, 8)], ''))
+
+    def test_several_rooms_are_joined(self):
+        page = course_page(course_row(
+            '四技資管一年甲班', '40610A', '5', '4061', '程式設計', '1234 王小明', '507/A6503 藝503,A6507 藝507', '專必',
+        ))
+        self.assertEqual(parse_courses(page, '4')[0].room, '藝503、藝507')
+
+    def test_error_page_raises(self):
+        for page in ('<html>系統忙碌中</html>', ''):
+            with self.subTest(page=page):
+                with self.assertRaises(PageFormatError):
+                    parse_courses(page, '7')
+                with self.assertRaises(PageFormatError):
+                    parse_class_grid(page)
+
+    def test_unexpected_time_format_raises(self):
+        page = course_page(course_row(
+            '五專資管三年甲班', '50630A', '15', '5063', '導論', '1234 王小明', '週一 2-3/A4708 電708', '專必',
+        ))
+        with self.assertRaises(PageFormatError):
+            parse_courses(page, '7')
+
+    def test_class_grid_lists_serial_time_and_teacher(self):
+        page = grid_page({
+            '第一節': {},
+            '第二節': {1: grid_entry('15', '導論', '王小明', '電708')},
+            '第十節': {5: grid_entry('4', '英文(A組)', '李小華', '育301', '共同空堂') + grid_entry('5', '英文(B組)', '林?', '育302')},
+            '第十二節': {7: grid_entry('6', '專題', '', '')},
+        })
+        self.assertEqual(parse_class_grid(page), ('五專資管三年甲班', {
+            ('15', 1, 2, '王小明'), ('4', 5, 10, '李小華'), ('5', 5, 10, '林?'), ('6', 7, 12, ''),
+        }))
+
+    def test_unknown_grid_content_raises(self):
+        with self.assertRaises(PageFormatError):
+            parse_class_grid(grid_page({'第一節': {1: '停課'}}))
+
+
+def raw(name='資訊管理導論', serial='15', slots=((1, 2),), teachers=(('1234', '王小明'),), **fields):
+    values = {
+        'edu': '7', 'class_name': '五專資管三年甲班', 'class_code': '50630A', 'code': f'c{serial}',
+        'room': '電708', 'category': '專必',
+    }
+    return RawCourse(name=name, serial=serial, slots=list(slots), teachers=list(teachers), **values | fields)
+
+
+def external(name='程式設計', serial='1', **fields):
+    values = {'edu': '4', 'class_name': '四技資管二年甲班', 'class_code': '40620A'}
+    return raw(name=name, serial=serial, **values | fields)
+
+
+def build_one_term(*courses):
+    return build('115-1', courses, five_year_teachers(courses))
+
+
+class NameTests(SimpleTestCase):
+    def test_base_name_strips_group_marker(self):
+        self.assertEqual(base_name('專題製作(A組)'), ('專題製作', 'A組'))
+        self.assertEqual(base_name('專題(I 組)'), ('專題', 'I組'))
+        self.assertEqual(base_name('英文寫作(一)(上)(B組)'), ('英文寫作(一)(上)', 'B組'))
+        self.assertEqual(base_name('體育三(上)'), ('體育三(上)', ''))
+
+    def test_class_names_are_shortened(self):
+        for source, expected in {
+            '五專資管三年甲班': ('資管三甲', 'regular'),
+            '五專體育興趣四年乙班': ('體育興趣四乙', 'elective'),
+            '五專通識本土語文': ('通識本土語文', 'elective'),
+            '五專通識': ('通識', 'elective'),
+            '四技資管二年甲班': ('四技資管二年甲班', 'external'),
+            '進四技通識核心必修': ('進四技通識核心必修', 'external'),
+        }.items():
+            with self.subTest(source=source):
+                self.assertEqual(short_class_name(source), expected)
+
+
+class BuildTests(SimpleTestCase):
+    def test_course_is_converted(self):
+        data = build_one_term(raw(slots=[(1, 3), (1, 2)]))
+        self.assertEqual(data, {
+            'term': '115-1',
+            'starts_on': '2026-08-01',
+            'classes': [{'name': '資管三甲', 'kind': 'regular'}],
+            'courses': [{
+                'class': '資管三甲', 'serial': '15', 'code': 'c15', 'name': '資訊管理導論',
+                'teachers': ['王小明'], 'category': '專必', 'required': True, 'choice_group': '',
+                'room': '電708', 'division': 'day', 'slots': [[1, 2], [1, 3]],
+            }],
+        })
+        check(data)
+
+    def test_course_without_time_is_skipped(self):
+        data = build_one_term(raw(slots=[]))
+        self.assertEqual((data['classes'], data['courses']), ([], []))
+
+    def test_waiting_teacher_means_no_teacher(self):
+        data = build_one_term(
+            raw(serial='1', teachers=[('0787', '待聘d')]), raw(serial='2', teachers=[('0000', '待聘')], slots=[(2, 1)]),
+        )
+        self.assertEqual([course['teachers'] for course in data['courses']], [[], []])
+
+    def test_missing_room_is_shown_as_pending(self):
+        self.assertEqual(build_one_term(raw(room=''))['courses'][0]['room'], '待排教室')
+
+    def test_external_course_needs_a_five_year_teacher(self):
+        data = build_one_term(
+            raw(),
+            external('合開', '1', teachers=[('1234', '王小明'), ('9999', '外系老師')]),
+            external('別人的課', '2', teachers=[('9999', '外系老師')]),
+            external('待聘的課', '3', teachers=[('0787', '待聘d')]),
+        )
+        self.assertEqual([course['name'] for course in data['courses']], ['資訊管理導論', '合開'])
+        self.assertEqual(data['courses'][1]['teachers'], ['王小明'])
+        self.assertNotIn('外系老師', dumps(data))
+        self.assertEqual(data['classes'][1], {'name': '四技資管二年甲班', 'kind': 'external'})
+
+    def test_teacher_of_other_term_counts_as_five_year_teacher(self):
+        teachers = five_year_teachers([raw(teachers=[('5678', '李小華')])])
+        data = build('115-2', [external(teachers=[('5678', '李小?')])], teachers)
+        self.assertEqual(data['courses'][0]['teachers'], ['李小華'])
+        self.assertEqual(data['starts_on'], '2027-02-01')
+
+    def test_night_programs_use_night_periods(self):
+        for edu, division in {'E': 'night', 'G': 'night', 'O': 'night', 'R': 'night', 'S': 'night',
+                              '1': 'day', '2': 'day', '3': 'day', '4': 'day', '6': 'day', 'F': 'day'}.items():
+            with self.subTest(edu=edu):
+                data = build_one_term(raw(), external(edu=edu))
+                self.assertEqual(data['courses'][1]['division'], division)
+
+    def test_required_follows_category(self):
+        for category, required in {
+            '通必': True, '專必': True, '必選': True, '一般': True, '校必': True, '專選': False, '選修': False, '通選': False,
+        }.items():
+            with self.subTest(category=category):
+                self.assertIs(build_one_term(raw(category=category))['courses'][0]['required'], required)
+
+    def test_unknown_category_and_program_are_errors(self):
+        for courses in ([raw(category='新類別')], [raw(), external(edu='X')]):
+            with self.assertRaises(DataError):
+                build_one_term(*courses)
+
+    def groups(self, *courses):
+        return [course['choice_group'] for course in build_one_term(*courses)['courses']]
+
+    def test_same_name_sections_share_a_choice_group(self):
+        self.assertEqual(self.groups(
+            raw('英文寫作(A組)', '1'), raw('英文寫作(B組)', '2'),
+            raw('企業實務專題', '3', [(2, 1)]), raw('企業實務專題', '4', [(2, 1)]),
+            raw('會計(A組)', '5', [(3, 1)]),
+        ), ['英文寫作', '英文寫作', '企業實務專題', '企業實務專題', ''])
+
+    def test_overlapping_required_courses_share_a_choice_group(self):
+        self.assertEqual(self.groups(
+            raw('西語寫作與翻譯', '1', [(1, 2), (1, 3)]), raw('法語寫作與翻譯', '2', [(1, 3)]), raw('會計', '3', [(1, 4)]),
+        ), ['法語寫作與翻譯／西語寫作與翻譯', '法語寫作與翻譯／西語寫作與翻譯', ''])
+
+    def test_electives_and_other_classes_have_no_choice_group(self):
+        self.assertEqual(self.groups(
+            raw('日文(A組)', '1', category='專選'), raw('日文(B組)', '2', category='專選'),
+            raw('排球', '3', category='一般', class_name='五專體育興趣四年甲班', class_code='59040A'),
+            raw('排球', '4', category='一般', class_name='五專體育興趣四年甲班', class_code='59040A'),
+        ), ['', '', '', ''])
+
+    def test_two_teachers_with_same_name_is_an_error(self):
+        with self.assertRaisesMessage(DataError, '王小明'):
+            five_year_teachers([raw(), raw(serial='16', teachers=[('5678', '王小明')])])
+
+    def test_output_is_stable(self):
+        courses = [
+            raw(serial='2'), raw(serial='10', slots=[(2, 1)]), external(),
+            raw(serial='1', class_name='五專財稅一年甲班', class_code='50310A'),
+            raw(serial='1', class_name='五專通識本土語文', class_code='50010D'),
+        ]
+        text = dumps(build_one_term(*courses))
+        self.assertEqual(text, dumps(build_one_term(*reversed(courses))))
+        data = build_one_term(*courses)
+        self.assertEqual(
+            [(course['class'], course['serial']) for course in data['courses']],
+            [('財稅一甲', '1'), ('資管三甲', '2'), ('資管三甲', '10'), ('通識本土語文', '1'), ('四技資管二年甲班', '1')],
+        )
+        # 一門課一行，更新後的差異才看得懂
+        self.assertEqual(sum('"serial"' in line for line in text.splitlines()), 5)
+
+
+class VerifyTests(SimpleTestCase):
+    def verify(self, course, *entries):
+        return verify_against_grid([course], {course.class_name: set(entries)})
+
+    def test_matching_course_is_unchanged(self):
+        self.assertEqual(self.verify(raw(), ('15', 1, 2, '王小明')), [raw()])
+
+    def test_missing_character_is_restored_from_class_page(self):
+        checked = self.verify(raw(teachers=[('1924', '吳國?')]), ('15', 1, 2, '吳國鳯'))
+        self.assertEqual(checked[0].teachers, [('1924', '吳國鳯')])
+
+    def test_unrestorable_character_is_an_error(self):
+        with self.assertRaises(DataError):
+            self.verify(raw(teachers=[('1924', '吳國?')]), ('15', 1, 2, '吳國?'))
+
+    def test_only_teachers_on_the_class_page_are_kept(self):
+        course = raw(teachers=[('1199', '張老師'), ('3036', '廖老師')])
+        self.assertEqual(self.verify(course, ('15', 1, 2, '廖老師'))[0].teachers, [('3036', '廖老師')])
+        both = self.verify(course, ('15', 1, 2, '廖老師'), ('15', 1, 2, '張老師'))
+        self.assertEqual(both[0].teachers, course.teachers)
+
+    def test_different_teacher_is_an_error(self):
+        with self.assertRaises(DataError):
+            self.verify(raw(), ('15', 1, 2, '李小華'))
+
+    def test_time_mismatch_with_class_page_is_an_error(self):
+        for entries in ([], [('15', 1, 3, '王小明')], [('15', 1, 2, '王小明'), ('15', 1, 3, '王小明')]):
+            with self.subTest(entries=entries), self.assertRaises(DataError):
+                self.verify(raw(), *entries)
+
+    def test_course_missing_from_the_list_is_an_error(self):
+        with self.assertRaises(DataError):
+            self.verify(raw(), ('15', 1, 2, '王小明'), ('99', 2, 2, '王小明'))
+
+    def test_class_without_grid_is_an_error(self):
+        with self.assertRaises(DataError):
+            verify_against_grid([raw()], {})
+
+    def test_external_and_untimed_courses_are_not_checked(self):
+        courses = [external(), raw(slots=[])]
+        self.assertEqual(verify_against_grid(courses, {}), courses)
+
+
+class CheckTests(SimpleTestCase):
+    def setUp(self):
+        self.data = build_one_term(raw(), raw(serial='16', slots=[(2, 1)]))
+
+    def assertInvalid(self):
+        with self.assertRaises(DataError):
+            check(self.data)
+
+    def test_valid_data(self):
+        check(self.data)
+
+    def test_broken_courses(self):
+        for field, value in {
+            'class': '沒有這個班', 'serial': '15', 'name': '', 'teachers': ['王?'], 'slots': [], 'division': 'evening', 'room': '',
+        }.items():
+            with self.subTest(field=field):
+                original = self.data['courses'][1][field]
+                self.data['courses'][1][field] = value
+                self.assertInvalid()
+                self.data['courses'][1][field] = original
+
+    def test_broken_slots(self):
+        for slots in ([[0, 1]], [[8, 1]], [[1, 0]], [[1, 15]], [[1, 1], [1, 1]], [[1]]):
+            with self.subTest(slots=slots):
+                self.data['courses'][0]['slots'] = slots
+                self.assertInvalid()
+
+    def test_broken_file(self):
+        self.data['classes'].append({'name': '資管三甲', 'kind': 'regular'})
+        self.assertInvalid()
+        for data in ({}, [], {'term': '115-1'}, {**self.data, 'term': '115'}, {**self.data, 'starts_on': '八月'}):
+            with self.subTest(data=str(data)[:30]), self.assertRaises(DataError):
+                check(data)
+
+
+class DiffTests(SimpleTestCase):
+    def test_lists_added_removed_and_changed_courses(self):
+        old = build_one_term(raw(), raw('會計', '16', [(2, 1)]), raw('統計', '17', [(3, 1)]))
+        new = build_one_term(raw(room='育301'), raw('會計', '16', [(2, 1)]), raw('程式', '18', [(4, 1)]))
+        changes = diff(old, new)
+        self.assertEqual(len(changes.added), 1)
+        self.assertIn('資管三甲 程式', changes.added[0])
+        self.assertIn('資管三甲 統計', changes.removed[0])
+        self.assertEqual(changes.changed, ['資管三甲 資訊管理導論（序號 15）：教室 電708 → 育301'])
+
+    def test_reused_serial_is_remove_and_add(self):
+        old = build_one_term(raw())
+        new = build_one_term(replace(raw('統計'), code='other'))
+        changes = diff(old, new)
+        self.assertEqual((len(changes.added), len(changes.removed), changes.changed), (1, 1, []))
+
+    def test_first_run_has_no_old_data(self):
+        self.assertEqual(len(diff(None, build_one_term(raw())).added), 1)
