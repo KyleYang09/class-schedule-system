@@ -10,7 +10,7 @@ from django.test import SimpleTestCase
 
 from .ntub import client
 from .ntub.dataset import (
-    DataError, base_name, build, check, diff, dumps, five_year_teachers, short_class_name, verify_against_grid,
+    DataError, base_name, build, check, diff, dumps, five_year_teachers, low_enrolment, short_class_name, verify_against_grid,
 )
 from .ntub.parse import PageFormatError, RawCourse, parse_class_grid, parse_courses
 
@@ -67,7 +67,7 @@ class ParseTests(SimpleTestCase):
         self.assertEqual(parse_courses(page, '7'), [RawCourse(
             edu='7', class_name='五專資管三年甲班', class_code='50630A', serial='15', code='50635330',
             name='資訊管理導論', teachers=[('1234', '王小明'), ('A057', '李 小華')],
-            slots=[(1, 2), (1, 3), (3, 12)], room='電708(承曦樓)', category='專必',
+            slots=[(1, 2), (1, 3), (3, 12)], room='電708(承曦樓)', category='專必', enrolled=48,
         )])
 
     def test_course_without_time_teacher_or_room(self):
@@ -234,8 +234,45 @@ class BuildTests(SimpleTestCase):
 
     def test_overlapping_required_courses_share_a_choice_group(self):
         self.assertEqual(self.groups(
-            raw('西語寫作與翻譯', '1', [(1, 2), (1, 3)]), raw('法語寫作與翻譯', '2', [(1, 3)]), raw('會計', '3', [(1, 4)]),
-        ), ['法語寫作與翻譯／西語寫作與翻譯', '法語寫作與翻譯／西語寫作與翻譯', ''])
+            raw('網頁設計', '1', [(1, 2), (1, 3)]), raw('商業攝影', '2', [(1, 3)]), raw('會計', '3', [(1, 4)]),
+        ), ['商業攝影／網頁設計', '商業攝影／網頁設計', ''])
+
+    def test_second_languages_share_a_choice_group(self):
+        names = ('日語寫作與翻譯', '西語寫作與翻譯', '法語寫作與翻譯', '德語寫作與翻譯')
+        slots = ((5, 5), (4, 5), (4, 5), (3, 3))
+        self.assertEqual(
+            self.groups(*(
+                raw(name, serial=str(number), slots=(slot,))
+                for number, (name, slot) in enumerate(zip(names, slots), start=1)
+            )),
+            ['第二外語寫作與翻譯'] * 4,
+        )
+
+    def test_remedial_course_is_not_required_for_the_whole_class(self):
+        course = build_one_term(raw('英語訓練(畢輔)', category='校必'))['courses'][0]
+        self.assertEqual((course['required'], course['category']), (False, '校必'))
+
+    def low_enrolment(self, *courses):
+        return low_enrolment(build_one_term(*courses), courses)
+
+    def test_required_course_with_few_students_is_reported(self):
+        full = [raw(f'必修{n}', serial=str(n), slots=((n, 1),), enrolled=50) for n in range(1, 4)]
+        few = raw('選修性質的必修', serial='9', slots=((5, 1),), enrolled=20)
+        self.assertEqual(
+            self.low_enrolment(*full, few), ['資管三甲 選修性質的必修：20 人選課，班上其他必修約 50 人'],
+        )
+        self.assertEqual(self.low_enrolment(*full, replace(few, category='專選')), [])
+        self.assertEqual(self.low_enrolment(*full, replace(few, enrolled=45)), [])
+
+    def test_sections_are_not_reported_for_few_students(self):
+        full = [raw(f'必修{n}', serial=str(n), slots=((n, 1),), enrolled=50) for n in range(1, 4)]
+        sections = [raw(f'英文({group}組)', serial=group, slots=((5, 1),), enrolled=25) for group in ('7', '8')]
+        sections = [replace(course, name=f'英文({group}組)') for course, group in zip(sections, 'AB')]
+        self.assertEqual(self.low_enrolment(*full, *sections), [])
+
+    def test_enrolment_is_ignored_before_students_have_chosen(self):
+        courses = [raw(f'必修{n}', serial=str(n), slots=((n, 1),), enrolled=n - 2) for n in range(1, 5)]
+        self.assertEqual(self.low_enrolment(*courses), [])
 
     def test_electives_and_other_classes_have_no_choice_group(self):
         self.assertEqual(self.groups(
@@ -462,6 +499,14 @@ class FetchCommandTests(SimpleTestCase):
         output = self.run_command([self.school(3), self.school(3)])
         self.assertIn('115-1：沒有變動', output)
         self.assertIn('新增 1', output)
+
+    def test_required_course_with_few_students_is_printed(self):
+        courses, grids = self.school(4)
+        courses = [replace(course, enrolled=50) for course in courses]
+        courses[3] = replace(courses[3], enrolled=12)
+        output = self.run_command([(courses, grids), self.school(3)])
+        self.assertIn('請確認是不是全班必修（README「更新課表」）：資管三甲 課程4：12 人', output)
+        self.assertEqual(output.count('請確認'), 1)
 
     def test_any_failure_keeps_old_files(self):
         self.run_command([self.school(3), self.school(3)])

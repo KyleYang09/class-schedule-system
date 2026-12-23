@@ -5,7 +5,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from schedule.ntub.client import fetch_term
 from schedule.ntub.dataset import (
-    DATA_DIR, TERM_STARTS, DataError, build, check, diff, dumps, five_year_teachers, verify_against_grid,
+    DATA_DIR, TERM_STARTS, DataError, build, check, diff, dumps, five_year_teachers, low_enrolment, verify_against_grid,
 )
 from schedule.ntub.parse import PageFormatError
 
@@ -43,6 +43,8 @@ class Command(BaseCommand):
         for term, data in updated.items():
             self.report(term, diff(previous[term], data), len(data['courses']))
             (DATA_DIR / f'{term}.json').write_text(dumps(data), encoding='utf-8', newline='\n')
+            for line in low_enrolment(data, fetched[term]):
+                self.stdout.write(self.style.WARNING(f'  請確認是不是全班必修（README「更新課表」）：{line}'))
 
     def read(self, term):
         path = DATA_DIR / f'{term}.json'

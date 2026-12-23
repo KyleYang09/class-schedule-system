@@ -23,6 +23,7 @@ class RawCourse:
     slots: list[tuple[int, int]]
     room: str
     category: str
+    enrolled: int | None = None  # 已選人數；學校還沒開放選課時是 0 或負數
 
 
 def _text(fragment):
@@ -35,9 +36,10 @@ def _code_and_name(text):
 
 
 def _course(cells, edu):
-    class_name, serial, code, name, teachers, place, _, _, _, category = map(_text, cells)
+    class_name, serial, code, name, teachers, place, _, _, seats, category = map(_text, cells)
     link = re.search(r"ConnectCos_Short\('\d+','\d','([^']*)'", cells[3])
     times, slash, rooms = place.partition('/')
+    enrolled = re.fullmatch(r'-?\d+/(-?\d+)', seats)
     if not link or not slash or not re.fullmatch(r'(?:[1-7]\d\d(?: |$))*', times.strip()):
         raise PageFormatError(f'看不懂這門課：{class_name} {serial} {name} {place}')
     return RawCourse(
@@ -51,6 +53,7 @@ def _course(cells, edu):
         slots=[(int(item[0]), int(item[1:])) for item in times.split()],
         room='、'.join(_code_and_name(item)[1] for item in rooms.split(',') if item.strip()),
         category=category,
+        enrolled=int(enrolled[1]) if enrolled else None,
     )
 
 

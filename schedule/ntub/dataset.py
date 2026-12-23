@@ -5,6 +5,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
+from statistics import median
 
 DATA_DIR = Path(__file__).resolve().parent.parent / 'data'
 TERM_STARTS = {'115-1': '2026-08-01', '115-2': '2027-02-01'}
@@ -13,6 +14,10 @@ NIGHT_PROGRAMS = set('EGORS')
 DAY_PROGRAMS = set('12346F') | {FIVE_YEAR}
 REQUIRED_CATEGORIES = {'通必', '專必', '共必', '院必', '核必', '基必', '校必', '必選', '一般'}
 ELECTIVE_CATEGORIES = {'專選', '選修', '通選'}
+# 學校標成必修，但選課人數顯示不是全班都要修的課（115 學年度逐班確認）
+CHOOSE_ONE = {f'{language}語寫作與翻譯': '第二外語寫作與翻譯' for language in '日西法德'}
+NOT_FOR_WHOLE_CLASS = {'英語訓練(畢輔)'}
+LOW_ENROLMENT = 0.7
 KINDS = ('regular', 'elective', 'external')
 PENDING_ROOM = '待排教室'
 MAX_PERIOD = 14
@@ -116,7 +121,7 @@ def _division(course):
 
 def _is_required(course):
     if course.category in REQUIRED_CATEGORIES:
-        return True
+        return course.name not in NOT_FOR_WHOLE_CLASS
     if course.category in ELECTIVE_CATEGORIES:
         return False
     raise DataError(f'{course.class_name} {course.name}：不認得選修別「{course.category}」')
@@ -130,7 +135,8 @@ def _choice_groups(courses):
     groups = {
         course.serial: name for name, same in sections.items() if len(same) > 1 for course in same
     }
-    # 名稱不同但同時段的必修也只能選一門，例如法語／西語寫作與翻譯
+    groups |= {course.serial: CHOOSE_ONE[course.name] for course in courses if course.name in CHOOSE_ONE}
+    # 名稱不同但同時段的必修也只能選一門
     clusters = []
     for course in courses:
         if course.serial in groups:
@@ -185,6 +191,24 @@ def build(term, courses, teachers):
             'slots': [list(slot) for slot in sorted(course.slots)],
         } for course in members]
     return data
+
+
+def low_enrolment(data, courses):
+    """列出選課人數明顯比全班少、卻會自動加入每位學生課表的必修，由人判斷是不是真的必修。"""
+    regular = {item['name'] for item in data['classes'] if item['kind'] == 'regular'}
+    enrolled = {(short_class_name(c.class_name)[0], c.serial, c.code): c.enrolled or 0 for c in courses}
+    by_class = defaultdict(list)
+    for course in data['courses']:
+        if course['class'] in regular and course['required'] and not course['choice_group']:
+            by_class[course['class']].append((course['name'], enrolled[course['class'], course['serial'], course['code']]))
+    warnings = []
+    for class_name, members in by_class.items():
+        usual = median(count for _, count in members)
+        warnings += [
+            f'{class_name} {name}：{count} 人選課，班上其他必修約 {usual:g} 人'
+            for name, count in members if usual >= 10 and count < usual * LOW_ENROLMENT
+        ]
+    return warnings
 
 
 # 資料檔的檢查、輸出與比較
