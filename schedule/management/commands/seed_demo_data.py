@@ -1,11 +1,11 @@
-from datetime import time
+from datetime import date, time
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from schedule.models import ClassGroup, Course, Period, Room, Slot, Teacher
+from schedule.models import ClassGroup, Course, Period, Room, Slot, Teacher, Term
 
 PERIODS = {
     '1': (time(8, 15), time(9, 5)),
@@ -79,16 +79,18 @@ class Command(BaseCommand):
 
         periods = {
             code: Period.objects.update_or_create(
-                code=code, defaults={'start_time': start, 'end_time': end}
+                number=int(code), defaults={'start_time': start, 'end_time': end}
             )[0]
             for code, (start, end) in PERIODS.items()
         }
         teachers = [Teacher.objects.get_or_create(name=name)[0] for name in TEACHERS]
         rooms = {name: Room.objects.get_or_create(name=name)[0] for name in ROOMS}
 
+        term, _ = Term.objects.get_or_create(year=115, number=1, defaults={'starts_on': date(2026, 8, 1)})
         busy = {
-            key: set(Slot.objects.values_list(key, 'weekday', 'period_id'))
-            for key in ('class_group_id', 'teacher_id', 'room_id')
+            'class_group_id': set(Slot.objects.values_list('course__class_group', 'weekday', 'period_id')),
+            'teacher_id': set(Slot.objects.values_list('course__teachers', 'weekday', 'period_id')),
+            'room_id': set(Slot.objects.values_list('room_id', 'weekday', 'period_id')),
         }
 
         period_list = list(periods.values())
@@ -96,11 +98,11 @@ class Command(BaseCommand):
         for class_index, (class_name, courses) in enumerate(COURSES.items()):
             class_group = ClassGroup.objects.get_or_create(name=class_name)[0]
             for course_index, (course_name, teacher_index) in enumerate(courses):
+                teacher = teachers[teacher_index]
                 course, _ = Course.objects.get_or_create(
-                    class_group=class_group,
-                    name=course_name,
-                    defaults={'teacher': teachers[teacher_index]},
+                    term=term, class_group=class_group, name=course_name,
                 )
+                course.teachers.set([teacher])
                 if course.slots.exists():
                     continue
                 shift = class_index * 2 + course_index * 3
@@ -112,12 +114,12 @@ class Command(BaseCommand):
                         for period in candidate_periods
                         for room in candidate_rooms
                         if (class_group.id, day, period.id) not in busy['class_group_id']
-                        and (course.teacher_id, day, period.id) not in busy['teacher_id']
+                        and (teacher.id, day, period.id) not in busy['teacher_id']
                         and (room.id, day, period.id) not in busy['room_id']
                     )
                     Slot.objects.create(course=course, weekday=day, period=period, room=room)
                     busy['class_group_id'].add((class_group.id, day, period.id))
-                    busy['teacher_id'].add((course.teacher_id, day, period.id))
+                    busy['teacher_id'].add((teacher.id, day, period.id))
                     busy['room_id'].add((room.id, day, period.id))
 
         for class_name, schedule in CLASS_SCHEDULES.items():
@@ -125,11 +127,10 @@ class Command(BaseCommand):
             for course_name, teacher_name, weekday, period_codes, room_name in schedule:
                 teacher = Teacher.objects.get_or_create(name=teacher_name)[0]
                 room = Room.objects.get_or_create(name=room_name)[0]
-                course, _ = Course.objects.update_or_create(
-                    class_group=class_group,
-                    name=course_name,
-                    defaults={'teacher': teacher},
+                course, _ = Course.objects.get_or_create(
+                    term=term, class_group=class_group, name=course_name,
                 )
+                course.teachers.set([teacher])
                 for period_code in period_codes:
                     period = periods.get(period_code)
                     if period is None:

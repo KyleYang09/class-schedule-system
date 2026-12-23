@@ -38,7 +38,7 @@ def _minutes_between(earlier, later):
 def period_rows(now=None):
     rows = []
     previous = None
-    for period in Period.objects.all():
+    for period in Period.objects.filter(division=Period.Division.DAY):
         label = ''
         if previous and _minutes_between(previous.end_time, period.start_time) >= BREAK_MINUTES:
             noon = previous.end_time.replace(hour=LUNCH_MARKER[0], minute=LUNCH_MARKER[1])
@@ -141,7 +141,7 @@ def _timetable_page(request, pk, queryset, field, detail, kind):
     if current:
         slots = list(
             Slot.objects.filter(**{field: current})
-            .select_related('course', 'teacher', 'class_group', 'room', 'period')
+            .select_related('course__class_group', 'room', 'period').prefetch_related('course__teachers')
         )
         context['grid'] = build_grid(slots, detail, local_now.isoweekday(), local_now.time())
         context['lesson_count'] = len(slots)
@@ -151,34 +151,23 @@ def _timetable_page(request, pk, queryset, field, detail, kind):
 
 def class_timetable(request, pk=None):
     return _timetable_page(
-        request, pk, ClassGroup.objects.all(), 'class_group',
-        lambda slot: slot.teacher.name, 'class',
+        request, pk, ClassGroup.objects.all(), 'course__class_group',
+        lambda slot: slot.course.teacher_names, 'class',
     )
 
 
 def teacher_timetable(request, pk=None):
     return _timetable_page(
-        request, pk, Teacher.objects.filter(is_approved=True), 'teacher',
-        lambda slot: slot.class_group.name, 'teacher',
+        request, pk, Teacher.objects.filter(is_approved=True), 'course__teachers',
+        lambda slot: slot.course.class_group.name, 'teacher',
     )
 
 
-def _course_override_state(user, profile):
-    base_courses = Course.objects.filter(class_group=profile.class_group) if profile.class_group_id else Course.objects.none()
-    base_ids = set(base_courses.values_list('id', flat=True))
-    required_ids = set(base_courses.filter(is_required=True).values_list('id', flat=True))
-    overrides = {
-        override.course_id: override.action
-        for override in CourseOverride.objects.filter(user=user)
-    }
-    selected_ids = (base_ids - {
-        course_id for course_id, action in overrides.items()
-        if action == CourseOverride.Action.DROP
-    }) | {
-        course_id for course_id, action in overrides.items()
-        if action == CourseOverride.Action.ADD
-    } | required_ids
-    return base_ids, required_ids, selected_ids, overrides
+def _required_ids(profile):
+    if not profile.class_group_id:
+        return set()
+    courses = Course.objects.filter(class_group=profile.class_group_id, is_required=True)
+    return set(courses.values_list('id', flat=True))
 
 
 @login_required
@@ -189,15 +178,16 @@ def my_timetable(request):
     if profile.role == Profile.Role.TEACHER:
         return redirect('teacher_timetable', pk=profile.teacher_id)
 
-    _, required_ids, selected_ids, _ = _course_override_state(request.user, profile)
-    courses = Course.objects.select_related('class_group', 'teacher').prefetch_related(
-        'slots__room', 'slots__period'
+    required_ids = _required_ids(profile)
+    selected_ids = required_ids | set(
+        CourseOverride.objects.filter(user=request.user).values_list('course_id', flat=True)
     )
+    courses = Course.objects.select_related('class_group').prefetch_related('teachers', 'slots__room')
     data = {
         'periods': [
             {
                 'id': row['period'].id,
-                'code': row['period'].code,
+                'code': row['period'].number,
                 'start': f"{row['period'].start_time:%H:%M}",
                 'end': f"{row['period'].end_time:%H:%M}",
                 'breakLabel': row['break_label'],
@@ -213,7 +203,7 @@ def my_timetable(request):
                 'name': course.name,
                 'classId': course.class_group_id,
                 'className': course.class_group.name,
-                'teacher': course.teacher.name,
+                'teacher': course.teacher_names,
                 'isRequired': course.is_required,
                 'slots': [
                     {'day': s.weekday, 'period': s.period_id, 'room': s.room.name}
@@ -256,11 +246,8 @@ def update_my_timetable(request):
     if courses.count() != len(requested_ids):
         return JsonResponse({'error': '部分課程已不存在，請重新整理課表。'}, status=400)
 
-    base_courses = Course.objects.filter(class_group=profile.class_group) if profile.class_group_id else Course.objects.none()
-    base_ids = set(base_courses.values_list('id', flat=True))
-    required_ids = set(base_courses.filter(is_required=True).values_list('id', flat=True))
-    missing_required = required_ids - requested_ids
-    if missing_required:
+    required_ids = _required_ids(profile)
+    if required_ids - requested_ids:
         return JsonResponse({'error': '必修課程不可退選，請保留所有必修課程。'}, status=400)
 
     overlaps = {}
@@ -273,7 +260,7 @@ def update_my_timetable(request):
     conflicts = [
         {
             'day': Weekday(key[0]).label,
-            'period': slots_in_cell[0].period.code,
+            'period': slots_in_cell[0].period.number,
             'courses': [slot.course.name for slot in slots_in_cell],
         }
         for key, slots_in_cell in overlaps.items()
@@ -285,24 +272,12 @@ def update_my_timetable(request):
             'conflicts': conflicts,
         }, status=409)
 
-    current_overrides = {
-        override.course_id: override
-        for override in CourseOverride.objects.filter(user=request.user)
-    }
-    all_relevant_ids = base_ids | requested_ids | set(current_overrides)
+    chosen_ids = requested_ids - required_ids
     with transaction.atomic():
-        for course_id in all_relevant_ids:
-            is_default = course_id in base_ids
-            is_selected = course_id in requested_ids or course_id in required_ids
-            if is_default == is_selected:
-                CourseOverride.objects.filter(user=request.user, course_id=course_id).delete()
-                continue
-            action = CourseOverride.Action.ADD if is_selected else CourseOverride.Action.DROP
-            CourseOverride.objects.update_or_create(
-                user=request.user,
-                course_id=course_id,
-                defaults={'action': action},
-            )
+        choices = CourseOverride.objects.filter(user=request.user)
+        choices.exclude(course_id__in=chosen_ids).delete()
+        for course_id in chosen_ids:
+            CourseOverride.objects.get_or_create(user=request.user, course_id=course_id)
 
     return JsonResponse({'ok': True, 'selectedIds': sorted(requested_ids)})
 

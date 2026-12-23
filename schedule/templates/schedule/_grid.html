@@ -23,7 +23,7 @@
           {% endif %}
           <tr>
             <th scope="row" class="tile grid__period{% if row.is_now %} is-now{% endif %}">
-              <b>{{ row.period.code }}</b>
+              <b>{{ row.period.number }}</b>
               <small>{{ row.period.start_time|time:"H:i" }}<br>{{ row.period.end_time|time:"H:i" }}</small>
               {% if row.is_now %}<em>現在</em>{% endif %}
             </th>
@@ -54,7 +54,7 @@
                 {% for cell in row.cells %}
                   {% if forloop.counter == day.number and cell.name %}
                     <li class="agenda__lesson">
-                      <span class="agenda__time">第{{ row.period.code }}節<small>{{ row.period.start_time|time:'H:i' }}–{{ row.period.end_time|time:'H:i' }}</small></span>
+                      <span class="agenda__time">第{{ row.period.number }}節<small>{{ row.period.start_time|time:'H:i' }}–{{ row.period.end_time|time:'H:i' }}</small></span>
                       <span class="agenda__course"><strong>{{ cell.name }}</strong>{% for text in cell.details %}<small>{{ text }}</small>{% endfor %}<small>{{ cell.room }}</small></span>
                     </li>
                   {% endif %}

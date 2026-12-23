@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 
 class Weekday(models.IntegerChoices):
@@ -12,11 +13,58 @@ class Weekday(models.IntegerChoices):
     SUNDAY = 7, '週日'
 
 
-class ClassGroup(models.Model):
-    name = models.CharField('班級', max_length=50, unique=True)
+class TermManager(models.Manager):
+    def current(self, today=None):
+        """開始日不晚於今天的最新學期；都還沒開始時取最早的，沒有資料時為 None。"""
+        today = today or timezone.localdate()
+        return self.filter(starts_on__lte=today).last() or self.first()
+
+    def from_code(self, code):
+        year, _, number = code.partition('-')
+        if not (year.isdecimal() and number.isdecimal() and len(code) <= 6):
+            raise self.model.DoesNotExist(code)
+        return self.get(year=year, number=number)
+
+
+class Term(models.Model):
+    year = models.PositiveSmallIntegerField('學年度')
+    number = models.PositiveSmallIntegerField('學期', choices=[(1, '第 1 學期'), (2, '第 2 學期')])
+    starts_on = models.DateField('開始日期', help_text='從這一天起，網站預設顯示這個學期')
+    data_hash = models.CharField('匯入資料識別碼', max_length=64, blank=True, editable=False)
+
+    objects = TermManager()
 
     class Meta:
-        ordering = ['name']
+        ordering = ['starts_on', 'year', 'number']
+        verbose_name = verbose_name_plural = '學期'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['year', 'number'],
+                name='term_unique_year_number',
+                violation_error_message='這個學期已經存在',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.year} 學年度第 {self.number} 學期'
+
+    @property
+    def code(self):
+        return f'{self.year}-{self.number}'
+
+
+class ClassGroup(models.Model):
+    class Kind(models.TextChoices):
+        REGULAR = 'regular', '一般班級'
+        ELECTIVE = 'elective', '選課班級'
+        EXTERNAL = 'external', '其他學制'
+
+    name = models.CharField('班級', max_length=50, unique=True)
+    kind = models.CharField('類型', max_length=10, choices=Kind, default=Kind.REGULAR)
+    sort_order = models.PositiveSmallIntegerField('排序', default=0)
+
+    class Meta:
+        ordering = ['sort_order', 'name']
         verbose_name = verbose_name_plural = '班級'
 
     def __str__(self):
@@ -51,64 +99,84 @@ class Room(models.Model):
 
 
 class Period(models.Model):
-    code = models.CharField('節次', max_length=2, unique=True)
-    start_time = models.TimeField('開始時間')
-    end_time = models.TimeField('結束時間')
+    class Division(models.TextChoices):
+        DAY = 'day', '日間'
+        NIGHT = 'night', '進修部'
+
+    division = models.CharField('部別', max_length=5, choices=Division, default=Division.DAY)
+    number = models.PositiveSmallIntegerField('節次')
+    start_time = models.TimeField('開始時間', null=True, blank=True)
+    end_time = models.TimeField('結束時間', null=True, blank=True)
 
     class Meta:
-        ordering = ['start_time']
+        ordering = ['division', 'number']
         verbose_name = verbose_name_plural = '節次'
         constraints = [
+            models.UniqueConstraint(
+                fields=['division', 'number'],
+                name='period_unique_division_number',
+                violation_error_message='這個部別已有相同節次',
+            ),
             models.CheckConstraint(
-                condition=models.Q(end_time__gt=models.F('start_time')),
-                name='period_end_after_start',
-                violation_error_message='結束時間必須晚於開始時間',
+                condition=(
+                    models.Q(start_time__isnull=True, end_time__isnull=True)
+                    | models.Q(
+                        start_time__isnull=False, end_time__isnull=False,
+                        end_time__gt=models.F('start_time'),
+                    )
+                ),
+                name='period_times_valid',
+                violation_error_message='結束時間必須晚於開始時間，或兩個都留白',
             ),
         ]
 
     def __str__(self):
-        return f'第 {self.code} 節 {self.start_time:%H:%M}–{self.end_time:%H:%M}'
+        label = f'{self.get_division_display()}第 {self.number} 節'
+        if self.start_time is None:
+            return label
+        return f'{label} {self.start_time:%H:%M}–{self.end_time:%H:%M}'
 
 
 class Course(models.Model):
+    term = models.ForeignKey(
+        Term, on_delete=models.PROTECT, related_name='courses', verbose_name='學期'
+    )
     class_group = models.ForeignKey(
         ClassGroup, on_delete=models.PROTECT, related_name='courses', verbose_name='班級'
     )
     name = models.CharField('課程名稱', max_length=100)
-    teacher = models.ForeignKey(
-        Teacher, on_delete=models.PROTECT, related_name='courses', verbose_name='授課教師'
+    teachers = models.ManyToManyField(
+        Teacher, blank=True, related_name='courses', verbose_name='授課教師'
     )
     is_required = models.BooleanField('必修', default=True)
+    choice_group = models.CharField(
+        '必修分組', max_length=100, blank=True, help_text='同一班同組的必修由學生選一門；一般必修留白',
+    )
+    category = models.CharField('學校選修別', max_length=10, blank=True, editable=False)
+    serial = models.CharField('開課序號', max_length=10, blank=True, editable=False)
+    code = models.CharField('開課代碼', max_length=20, blank=True, editable=False)
 
     class Meta:
-        ordering = ['class_group__name', 'name']
+        ordering = ['class_group__sort_order', 'class_group__name', 'name', 'id']
         verbose_name = verbose_name_plural = '課程'
         constraints = [
             models.UniqueConstraint(
-                fields=['class_group', 'name'],
-                name='course_unique_per_class',
-                violation_error_message='該班級已有同名課程',
+                fields=['term', 'class_group', 'serial'],
+                condition=~models.Q(serial=''),
+                name='course_unique_term_class_serial',
             ),
         ]
 
     def __str__(self):
-        return f'{self.class_group}　{self.name}'
+        return f'{self.term.code}　{self.class_group}　{self.name}'
 
-    def clean(self):
-        if self.pk and self.class_group_id and self.teacher_id:
-            for slot in self.slots.all():
-                slot.course = self
-                slot.validate_constraints()
-
-    def save(self, *args, **kwargs):
-        super().save(*args, **kwargs)
-        self.slots.update(class_group_id=self.class_group_id, teacher_id=self.teacher_id)
+    @property
+    def teacher_names(self):
+        return '、'.join(teacher.name for teacher in self.teachers.all()) or '待聘'
 
 
 class CourseOverride(models.Model):
-    class Action(models.TextChoices):
-        ADD = 'add', '加選'
-        DROP = 'drop', '退選'
+    """學生自己加選的課；本班必修會自動列入，不需要紀錄。"""
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
@@ -117,13 +185,12 @@ class CourseOverride(models.Model):
     course = models.ForeignKey(
         Course, on_delete=models.CASCADE, related_name='user_overrides', verbose_name='課程',
     )
-    action = models.CharField('異動', max_length=4, choices=Action)
     created_at = models.DateTimeField('建立時間', auto_now_add=True)
     updated_at = models.DateTimeField('更新時間', auto_now=True)
 
     class Meta:
         ordering = ['course__class_group__name', 'course__name']
-        verbose_name = verbose_name_plural = '個人選課異動'
+        verbose_name = verbose_name_plural = '個人加選'
         constraints = [
             models.UniqueConstraint(
                 fields=['user', 'course'], name='course_override_unique_user_course',
@@ -131,7 +198,7 @@ class CourseOverride(models.Model):
         ]
 
     def __str__(self):
-        return f'{self.user}　{self.get_action_display()}　{self.course}'
+        return f'{self.user}　{self.course}'
 
 
 class Slot(models.Model):
@@ -145,15 +212,9 @@ class Slot(models.Model):
     room = models.ForeignKey(
         Room, on_delete=models.PROTECT, related_name='slots', verbose_name='教室'
     )
-    class_group = models.ForeignKey(
-        ClassGroup, on_delete=models.PROTECT, related_name='slots', editable=False, verbose_name='班級'
-    )
-    teacher = models.ForeignKey(
-        Teacher, on_delete=models.PROTECT, related_name='slots', editable=False, verbose_name='教師'
-    )
 
     class Meta:
-        ordering = ['weekday', 'period__start_time']
+        ordering = ['weekday', 'period__division', 'period__number']
         verbose_name = verbose_name_plural = '上課時段'
         constraints = [
             models.CheckConstraint(
@@ -161,38 +222,14 @@ class Slot(models.Model):
                 name='slot_weekday_range',
             ),
             models.UniqueConstraint(
-                fields=['class_group', 'weekday', 'period'],
-                name='slot_unique_class_time',
-                violation_error_message='該班級在這個時段已有其他課程',
-            ),
-            models.UniqueConstraint(
-                fields=['teacher', 'weekday', 'period'],
-                name='slot_unique_teacher_time',
-                violation_error_message='該教師在這個時段已有其他課程',
-            ),
-            models.UniqueConstraint(
-                fields=['room', 'weekday', 'period'],
-                name='slot_unique_room_time',
-                violation_error_message='該教室在這個時段已被使用',
+                fields=['course', 'weekday', 'period'],
+                name='slot_unique_course_time',
+                violation_error_message='這門課在這個時段已經有紀錄',
             ),
         ]
 
     def __str__(self):
         return f'{self.course}　{self.get_weekday_display()} {self.period}'
-
-    def sync_owner(self):
-        self.class_group_id = self.course.class_group_id
-        self.teacher_id = self.course.teacher_id
-
-    def validate_constraints(self, exclude=None):
-        if self.course_id:
-            self.sync_owner()
-            exclude = set(exclude or ()) - {'class_group', 'teacher'}
-        super().validate_constraints(exclude)
-
-    def save(self, *args, **kwargs):
-        self.sync_owner()
-        super().save(*args, **kwargs)
 
 
 class Profile(models.Model):

@@ -1,5 +1,5 @@
 import re
-from datetime import time
+from datetime import date, time
 from io import StringIO
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -8,7 +8,6 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core import mail
 from django.core.cache import cache
-from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase, override_settings
@@ -19,7 +18,7 @@ from allauth.socialaccount.adapter import get_adapter
 from allauth.socialaccount.models import SocialAccount
 from dotenv import dotenv_values
 
-from .models import ClassGroup, Course, CourseOverride, Period, Profile, Room, Slot, Teacher
+from .models import ClassGroup, Course, CourseOverride, Period, Profile, Room, Slot, Teacher, Term
 from .views import build_grid, fits_vertically, period_rows, text_length
 
 
@@ -41,22 +40,35 @@ def login_student(client, class_group=None):
     return user
 
 
+def make_term(year=115, number=1, starts_on=date(2026, 8, 1)):
+    return Term.objects.get_or_create(year=year, number=number, defaults={'starts_on': starts_on})[0]
+
+
+def make_course(class_group, name, *teachers, term=None, **fields):
+    course = Course.objects.create(
+        term=term or make_term(), class_group=class_group, name=name, **fields
+    )
+    course.teachers.set(teachers)
+    return course
+
+
 class ScheduleData(TestCase):
     @classmethod
     def setUpTestData(cls):
-        cls.p1 = Period.objects.create(code='1', start_time=time(8, 15), end_time=time(9, 5))
-        cls.p2 = Period.objects.create(code='2', start_time=time(9, 10), end_time=time(10, 0))
-        cls.p3 = Period.objects.create(code='3', start_time=time(10, 10), end_time=time(11, 0))
-        cls.p5 = Period.objects.create(code='5', start_time=time(13, 30), end_time=time(14, 20))
-        cls.p6 = Period.objects.create(code='6', start_time=time(14, 25), end_time=time(15, 15))
+        cls.term = make_term()
+        cls.p1 = Period.objects.create(number=1, start_time=time(8, 15), end_time=time(9, 5))
+        cls.p2 = Period.objects.create(number=2, start_time=time(9, 10), end_time=time(10, 0))
+        cls.p3 = Period.objects.create(number=3, start_time=time(10, 10), end_time=time(11, 0))
+        cls.p5 = Period.objects.create(number=5, start_time=time(13, 30), end_time=time(14, 20))
+        cls.p6 = Period.objects.create(number=6, start_time=time(14, 25), end_time=time(15, 15))
         cls.class_a = ClassGroup.objects.create(name='資工一甲')
         cls.class_b = ClassGroup.objects.create(name='資工二甲')
         cls.teacher_a = Teacher.objects.create(name='王志明')
         cls.teacher_b = Teacher.objects.create(name='李雅婷')
         cls.room_a = Room.objects.create(name='A101')
         cls.room_b = Room.objects.create(name='A102')
-        cls.course = Course.objects.create(class_group=cls.class_a, name='程式設計', teacher=cls.teacher_a)
-        cls.other = Course.objects.create(class_group=cls.class_b, name='資料結構', teacher=cls.teacher_b)
+        cls.course = make_course(cls.class_a, '程式設計', cls.teacher_a)
+        cls.other = make_course(cls.class_b, '資料結構', cls.teacher_b)
 
     def slot(self, course, weekday, period, room=None):
         return Slot.objects.create(
@@ -65,28 +77,24 @@ class ScheduleData(TestCase):
 
 
 class SlotConstraintTests(ScheduleData):
-    def assertRejected(self, **kwargs):
+    def test_courses_of_one_class_can_overlap(self):
+        # 分組上課：同一班同時段有多門課
+        second = make_course(self.class_a, '離散數學', self.teacher_b)
+        self.slot(self.course, 1, self.p1)
+        self.slot(second, 1, self.p1, self.room_b)
+        self.assertEqual(Slot.objects.count(), 2)
+
+    def test_teacher_and_room_can_be_shared_by_two_classes(self):
+        # 合班上課：同一位老師在同一間教室同時教兩班
+        second = make_course(self.class_b, '程式設計', self.teacher_a)
+        self.slot(self.course, 1, self.p1)
+        self.slot(second, 1, self.p1)
+        self.assertEqual(Slot.objects.count(), 2)
+
+    def test_course_cannot_have_the_same_time_twice(self):
+        self.slot(self.course, 1, self.p1)
         with self.assertRaises(IntegrityError), transaction.atomic():
-            self.slot(**kwargs)
-
-    def test_slot_copies_class_and_teacher_from_course(self):
-        slot = self.slot(self.course, 1, self.p1)
-        self.assertEqual(slot.class_group, self.class_a)
-        self.assertEqual(slot.teacher, self.teacher_a)
-
-    def test_same_class_cannot_have_two_courses_at_same_time(self):
-        second = Course.objects.create(class_group=self.class_a, name='離散數學', teacher=self.teacher_b)
-        self.slot(self.course, 1, self.p1)
-        self.assertRejected(course=second, weekday=1, period=self.p1, room=self.room_b)
-
-    def test_same_teacher_cannot_teach_two_classes_at_same_time(self):
-        second = Course.objects.create(class_group=self.class_b, name='微積分', teacher=self.teacher_a)
-        self.slot(self.course, 1, self.p1)
-        self.assertRejected(course=second, weekday=1, period=self.p1, room=self.room_b)
-
-    def test_same_room_cannot_be_used_twice_at_same_time(self):
-        self.slot(self.course, 1, self.p1, self.room_a)
-        self.assertRejected(course=self.other, weekday=1, period=self.p1, room=self.room_a)
+            self.slot(self.course, 1, self.p1, self.room_b)
 
     def test_same_period_on_different_days_is_allowed(self):
         self.slot(self.course, 1, self.p1)
@@ -98,44 +106,75 @@ class SlotConstraintTests(ScheduleData):
             with self.assertRaises(IntegrityError), transaction.atomic():
                 self.slot(self.course, weekday, self.p1)
 
-    def test_validation_reports_conflict_message_for_forms(self):
-        self.slot(self.course, 1, self.p1, self.room_a)
-        clash = Slot(course=self.other, weekday=1, period=self.p1, room=self.room_a)
-        with self.assertRaises(ValidationError) as caught:
-            clash.validate_constraints()
-        self.assertIn('該教室在這個時段已被使用', str(caught.exception))
-
-    def test_changing_course_teacher_updates_its_slots(self):
-        slot = self.slot(self.course, 1, self.p1)
-        self.course.teacher = self.teacher_b
-        self.course.save()
-        slot.refresh_from_db()
-        self.assertEqual(slot.teacher, self.teacher_b)
-
-    def test_moving_course_to_busy_teacher_time_fails_validation(self):
-        self.slot(self.course, 1, self.p1, self.room_a)
-        self.slot(self.other, 1, self.p1, self.room_b)
-        self.course.teacher = self.teacher_b
-        with self.assertRaises(ValidationError):
-            self.course.clean()
-
 
 class OtherModelConstraintTests(ScheduleData):
     def test_period_end_must_be_after_start(self):
         with self.assertRaises(IntegrityError), transaction.atomic():
-            Period.objects.create(code='9', start_time=time(10, 0), end_time=time(10, 0))
+            Period.objects.create(number=9, start_time=time(10, 0), end_time=time(10, 0))
 
-    def test_course_name_is_unique_within_a_class(self):
+    def test_period_times_are_both_set_or_both_blank(self):
         with self.assertRaises(IntegrityError), transaction.atomic():
-            Course.objects.create(class_group=self.class_a, name='程式設計', teacher=self.teacher_b)
+            Period.objects.create(number=9, start_time=time(10, 0))
+        self.assertEqual(str(Period.objects.create(number=10)), '日間第 10 節')
 
-    def test_same_course_name_is_allowed_in_different_classes(self):
-        Course.objects.create(class_group=self.class_b, name='程式設計', teacher=self.teacher_b)
+    def test_day_and_night_share_period_numbers(self):
+        Period.objects.create(division='night', number=1)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Period.objects.create(division='night', number=1)
+
+    def test_periods_are_ordered_by_division_and_number(self):
+        Period.objects.create(division='night', number=1)
+        Period.objects.create(number=10)
+        order = [(period.division, period.number) for period in Period.objects.all()]
+        self.assertEqual(order, [
+            ('day', 1), ('day', 2), ('day', 3), ('day', 5), ('day', 6), ('day', 10), ('night', 1),
+        ])
+
+    def test_same_course_name_is_allowed_in_one_class(self):
+        make_course(self.class_a, '程式設計', self.teacher_b)
         self.assertEqual(Course.objects.filter(name='程式設計').count(), 2)
 
-    def test_periods_are_ordered_by_start_time(self):
-        codes = list(Period.objects.values_list('code', flat=True))
-        self.assertEqual(codes, ['1', '2', '3', '5', '6'])
+    def test_serial_is_unique_within_term_and_class(self):
+        make_course(self.class_a, '會計', serial='15')
+        make_course(self.class_b, '會計', serial='15')
+        make_course(self.class_a, '會計', serial='15', term=make_term(115, 2, date(2027, 2, 1)))
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            make_course(self.class_a, '會計', serial='15')
+
+    def test_teacher_names_are_joined(self):
+        self.assertEqual(self.course.teacher_names, '王志明')
+        self.assertEqual(make_course(self.class_a, '會計').teacher_names, '待聘')
+        both = make_course(self.class_a, '專題', self.teacher_a, self.teacher_b)
+        self.assertEqual(set(both.teacher_names.split('、')), {'王志明', '李雅婷'})
+
+
+class TermTests(TestCase):
+    def test_code_and_name(self):
+        term = make_term()
+        self.assertEqual(term.code, '115-1')
+        self.assertEqual(str(term), '115 學年度第 1 學期')
+
+    def test_current_term_follows_start_dates(self):
+        first = make_term()
+        second = make_term(115, 2, date(2027, 2, 1))
+        for today, expected in (
+            (date(2026, 7, 31), first),
+            (date(2027, 1, 31), first),
+            (date(2027, 2, 1), second),
+            (date(2028, 1, 1), second),
+        ):
+            with self.subTest(today=today):
+                self.assertEqual(Term.objects.current(today), expected)
+
+    def test_no_terms(self):
+        self.assertIsNone(Term.objects.current())
+
+    def test_from_code(self):
+        term = make_term()
+        self.assertEqual(Term.objects.from_code('115-1'), term)
+        for code in ('115-2', '999-9', 'abc', '', '115', '-', '99999999-1'):
+            with self.subTest(code=code), self.assertRaises(Term.DoesNotExist):
+                Term.objects.from_code(code)
 
 
 class PeriodRowsTests(ScheduleData):
@@ -144,18 +183,18 @@ class PeriodRowsTests(ScheduleData):
         self.assertEqual([row['break_label'] for row in rows[:3]], ['', '', ''])
 
     def test_lunch_label_when_gap_covers_noon(self):
-        row = next(row for row in period_rows() if row['period'].code == '5')
+        row = next(row for row in period_rows() if row['period'].number == 5)
         self.assertEqual(row['break_label'], '午休')
         self.assertEqual(row['break_time'], '11:00–13:30')
 
     def test_generic_break_label_when_gap_misses_noon(self):
-        Period.objects.create(code='8', start_time=time(17, 20), end_time=time(18, 10))
-        row = next(row for row in period_rows() if row['period'].code == '8')
+        Period.objects.create(number=8, start_time=time(17, 20), end_time=time(18, 10))
+        row = next(row for row in period_rows() if row['period'].number == 8)
         self.assertEqual(row['break_label'], '休息')
 
     def test_current_period_is_marked(self):
         rows = period_rows(now=time(9, 30))
-        self.assertEqual([row['period'].code for row in rows if row['is_now']], ['2'])
+        self.assertEqual([row['period'].number for row in rows if row['is_now']], [2])
 
     def test_no_period_is_current_during_lunch(self):
         rows = period_rows(now=time(12, 30))
@@ -164,11 +203,11 @@ class PeriodRowsTests(ScheduleData):
 
 class BuildGridTests(ScheduleData):
     def grid(self, today=1, now=time(8, 30)):
-        slots = Slot.objects.select_related('course', 'teacher', 'class_group', 'room', 'period')
-        return build_grid(list(slots), lambda s: s.teacher.name, today, now)
+        slots = Slot.objects.select_related('course', 'room', 'period')
+        return build_grid(list(slots), lambda s: s.course.teacher_names, today, now)
 
-    def cells(self, grid, code):
-        return next(row for row in grid['rows'] if row['period'].code == code)['cells']
+    def cells(self, grid, number):
+        return next(row for row in grid['rows'] if row['period'].number == number)['cells']
 
     def test_always_shows_seven_days(self):
         grid = self.grid()
@@ -184,14 +223,14 @@ class BuildGridTests(ScheduleData):
         self.assertTrue(self.grid()['has_weekend'])
 
     def test_empty_cells_know_weekend_and_today(self):
-        cells = self.cells(self.grid(today=3), '1')
+        cells = self.cells(self.grid(today=3), 1)
         self.assertTrue(cells[2]['today'])
         self.assertFalse(cells[0]['today'])
         self.assertTrue(cells[5]['weekend'])
 
     def test_slot_cell_carries_course_details(self):
         self.slot(self.course, 2, self.p1)
-        cell = self.cells(self.grid(), '1')[1]
+        cell = self.cells(self.grid(), 1)[1]
         self.assertEqual(cell['name'], '程式設計')
         self.assertEqual(cell['room'], 'A101')
         self.assertEqual(cell['details'], ['王志明'])
@@ -201,41 +240,41 @@ class BuildGridTests(ScheduleData):
         self.slot(self.course, 1, self.p1)
         self.slot(self.course, 1, self.p2)
         self.slot(self.course, 1, self.p3)
-        first = self.cells(self.grid(), '1')[0]
+        first = self.cells(self.grid(), 1)[0]
         self.assertEqual(first['rowspan'], 3)
-        self.assertTrue(self.cells(self.grid(), '2')[0]['skip'])
-        self.assertTrue(self.cells(self.grid(), '3')[0]['skip'])
+        self.assertTrue(self.cells(self.grid(), 2)[0]['skip'])
+        self.assertTrue(self.cells(self.grid(), 3)[0]['skip'])
 
     def test_different_room_does_not_merge(self):
         self.slot(self.course, 1, self.p1, self.room_a)
         self.slot(self.course, 1, self.p2, self.room_b)
         grid = self.grid()
-        self.assertEqual(self.cells(grid, '1')[0]['rowspan'], 1)
-        self.assertNotIn('skip', self.cells(grid, '2')[0])
+        self.assertEqual(self.cells(grid, 1)[0]['rowspan'], 1)
+        self.assertNotIn('skip', self.cells(grid, 2)[0])
 
     def test_different_course_does_not_merge(self):
-        second = Course.objects.create(class_group=self.class_a, name='離散數學', teacher=self.teacher_b)
+        second = make_course(self.class_a, '離散數學', self.teacher_b)
         self.slot(self.course, 1, self.p1)
         self.slot(second, 1, self.p2)
-        self.assertEqual(self.cells(self.grid(), '1')[0]['rowspan'], 1)
+        self.assertEqual(self.cells(self.grid(), 1)[0]['rowspan'], 1)
 
     def test_lunch_break_stops_merging(self):
         self.slot(self.course, 1, self.p3)
         self.slot(self.course, 1, self.p5)
         grid = self.grid()
-        self.assertEqual(self.cells(grid, '3')[0]['rowspan'], 1)
-        self.assertNotIn('skip', self.cells(grid, '5')[0])
+        self.assertEqual(self.cells(grid, 3)[0]['rowspan'], 1)
+        self.assertNotIn('skip', self.cells(grid, 5)[0])
 
     def test_merging_is_per_day(self):
         self.slot(self.course, 1, self.p1)
         self.slot(self.course, 2, self.p2)
         grid = self.grid()
-        self.assertEqual(self.cells(grid, '1')[0]['rowspan'], 1)
-        self.assertNotIn('skip', self.cells(grid, '2')[1])
+        self.assertEqual(self.cells(grid, 1)[0]['rowspan'], 1)
+        self.assertNotIn('skip', self.cells(grid, 2)[1])
 
     def test_current_period_flag_is_set_on_the_row(self):
         grid = self.grid(now=time(9, 30))
-        self.assertEqual([r['period'].code for r in grid['rows'] if r['is_now']], ['2'])
+        self.assertEqual([r['period'].number for r in grid['rows'] if r['is_now']], [2])
 
 
 class TextLayoutTests(SimpleTestCase):
@@ -367,7 +406,7 @@ class SeedCommandTests(TestCase):
         self.assertEqual(ClassGroup.objects.count(), 7)
         self.assertEqual(Teacher.objects.count(), 19)
         self.assertEqual(Course.objects.count(), 41)
-        self.assertTrue(Period.objects.filter(code='1', start_time=time(8, 15)).exists())
+        self.assertTrue(Period.objects.filter(number=1, start_time=time(8, 15)).exists())
 
     def test_can_be_run_twice_without_duplicates(self):
         self.run_seed()
@@ -804,7 +843,7 @@ class DeleteAccountTests(ScheduleData):
 
     def test_correct_password_deletes_personal_data_and_logs_out(self):
         user = self.log_in(role=Profile.Role.STUDENT, class_group=self.class_a)
-        CourseOverride.objects.create(user=user, course=self.other, action='add')
+        CourseOverride.objects.create(user=user, course=self.other)
         response = self.client.post(self.url, {'confirmation': 'right-password'}, follow=True)
         self.assertContains(response, '帳號已刪除')
         self.assertTemplateUsed(response, 'account/login.html')
@@ -837,7 +876,7 @@ class DeleteAccountTests(ScheduleData):
         pending = Teacher.objects.create(name='待核准', is_approved=False, created_by=user)
         approved = Teacher.objects.create(name='已核准', created_by=user)
         teaching = Teacher.objects.create(name='有課', is_approved=False, created_by=user)
-        Course.objects.create(class_group=self.class_a, name='統計', teacher=teaching)
+        make_course(self.class_a, '統計', teaching)
         shared = Teacher.objects.create(name='他人使用', is_approved=False, created_by=user)
         other = self.users.create_user(username='other', email='other@example.com')
         Profile.objects.create(user=other, role=Profile.Role.TEACHER, teacher=shared)
