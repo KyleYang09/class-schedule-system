@@ -66,6 +66,7 @@
     </div>
   </header>
   <main id="main" class="page">
+    {% block messages %}{% include 'schedule/_messages.html' %}{% endblock %}
     {% block content %}{% endblock %}
   </main>
   <script src="{% asset 'schedule/js/theme.js' %}"></script>

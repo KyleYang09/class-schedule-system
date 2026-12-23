@@ -11,6 +11,7 @@
   const data = JSON.parse(document.getElementById('timetable-data').textContent);
   const courseById = new Map(data.courses.map((course) => [course.id, course]));
   const periodById = new Map(data.periods.map((period) => [period.id, period]));
+  const periodOrder = new Map(data.periods.map((period, index) => [period.id, index]));
   const dayLabel = new Map(data.weekdays.map((day) => [day.number, day.label]));
 
   const $ = (id) => document.getElementById(id);
@@ -35,6 +36,7 @@
     draftCount: $('draft-count'),
     clearButton: $('draft-clear'),
     conflicts: $('draft-conflicts'),
+    error: $('editor-error'),
     previewEmpty: $('preview-empty'),
     previewGrid: $('preview-grid'),
     diff: $('draft-diff'),
@@ -75,9 +77,9 @@
   function slotText(course) {
     return course.slots
       .slice()
-      .sort((a, b) => a.day - b.day || a.period - b.period)
+      .sort((a, b) => a.day - b.day || periodOrder.get(a.period) - periodOrder.get(b.period))
       .map((slot) => `${dayLabel.get(slot.day)} 第${periodById.get(slot.period).code}節`)
-      .join('、');
+      .join('、') || '未排時段';
   }
 
   function buildCells(ids) {
@@ -236,7 +238,7 @@
         });
       });
       if (list.childElementCount) content.append(list);
-      else content.append(el('p', 'agenda__empty', '今天沒有課程'));
+      else content.append(el('p', 'agenda__empty', `${day.number === today ? '今天' : '這天'}沒有課程`));
       section.append(content);
       agenda.append(section);
     });
@@ -299,6 +301,7 @@
   function toggleDraft(id, on) {
     if (on) draft.add(id);
     else draft.delete(id);
+    showError('');
     refreshCourseList();
     renderDraftList(on ? id : null);
     renderPreview();
@@ -332,7 +335,7 @@
       box.addEventListener('change', () => toggleDraft(course.id, box.checked));
       const text = el('span', 'course-option__text');
       const clash = el('small', 'course-option__clash', '與已選課程時段衝突');
-      text.append(el('strong', '', course.name), el('small', '', `${course.teacher}・${slotText(course) || '未排時段'}`));
+      text.append(el('strong', '', course.name), el('small', '', `${course.teacher}・${slotText(course)}`));
       if (locked) {
         const badge = el('small', 'course-option__locked');
         const icon = el('span', '', '🔒');
@@ -380,8 +383,8 @@
           const buttons = Array.from(editor.draftList.querySelectorAll('button'));
           const index = buttons.indexOf(remove);
           toggleDraft(course.id, false);
-          const next = editor.draftList.querySelectorAll('button')[Math.min(index, draft.size - 1)];
-          (next || editor.tabs[1].tab).focus();
+          const left = editor.draftList.querySelectorAll('button');
+          (left[Math.min(index, left.length - 1)] || editor.tabs[1].tab).focus();
         });
         item.append(text, remove);
       }
@@ -407,8 +410,9 @@
     const changed = added + removed > 0 || legacySelected.size > 0;
     const conflicts = findClashes(buildCells(draft));
     const hasConflicts = conflicts.length > 0;
+    const changes = [added ? `新增 ${added} 門` : '', removed ? `移除 ${removed} 門` : ''].filter(Boolean).join('、');
     editor.diff.textContent = changed
-      ? [added ? `新增 ${added} 門` : '', removed ? `移除 ${removed} 門` : ''].filter(Boolean).join('、') + `，共 ${draft.size} 門`
+      ? [changes, `共 ${draft.size} 門`].filter(Boolean).join('，')
       : `沒有變更，目前 ${draft.size} 門課`;
     if (legacySelected.size) editor.diff.textContent += '（包含此瀏覽器舊課表）';
     if (hasConflicts) editor.diff.textContent = `有 ${conflicts.length} 個時段衝突，請前往「預覽」查看並處理。`;
@@ -416,6 +420,11 @@
     editor.saveButton.disabled = !changed || hasConflicts || saving;
     editor.draftCount.textContent = `(${draft.size})`;
     return changed;
+  }
+
+  function showError(message) {
+    editor.error.textContent = message;
+    editor.error.hidden = !message;
   }
 
   function renderEditor() {
@@ -432,6 +441,7 @@
   function openEditor() {
     draft = new Set(selected);
     editor.courseSearch.value = '';
+    showError('');
     const lastId = Array.from(draft).pop();
     editor.classSelect.value = lastId ? courseById.get(lastId).classId : data.defaultClassId || data.classes[0]?.id;
     setTab('pick');
@@ -447,12 +457,14 @@
   async function saveEditor() {
     if (saving || editor.saveButton.disabled) return;
     saving = true;
+    showError('');
     const saveLabel = editor.saveButton.textContent;
     editor.saveButton.textContent = '儲存中…';
     editor.saveButton.setAttribute('aria-busy', 'true');
     renderFooter();
     const formData = new FormData(editor.form);
     draft.forEach((id) => formData.append('course_ids', id));
+    serverSelected.forEach((id) => { if (!draft.has(id)) formData.append('removed_ids', id); });
     try {
       const response = await fetch(editor.form.action, {
         method: 'POST',
@@ -460,13 +472,22 @@
         headers: { 'X-Requested-With': 'XMLHttpRequest' },
         credentials: 'same-origin',
       });
-      const result = await response.json();
-      if (!response.ok) {
+      // 登入過期時會被轉到登入頁，而登入頁對背景請求也會回傳 JSON
+      if (response.redirected) {
+        showError('登入已過期，這次的修改沒有儲存。請重新整理頁面並登入後再試一次。');
+        return;
+      }
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.ok) {
         const conflictText = (result.conflicts || []).map((conflict) =>
           `${conflict.day} 第${conflict.period}節：${conflict.courses.join('、')}`,
         ).join('；');
-        editor.conflicts.textContent = conflictText ? `${result.error} ${conflictText}` : result.error;
-        editor.conflicts.hidden = false;
+        showError([result.error || '儲存失敗，請重新整理頁面後再試一次。', conflictText].filter(Boolean).join(' '));
+        return;
+      }
+      if (result.reload) {
+        try { localStorage.removeItem(STORAGE_KEY); } catch (error) {}
+        window.location.reload();
         return;
       }
       serverSelected.clear();
@@ -479,8 +500,7 @@
       main.saveMessage.hidden = false;
       main.saveMessage.textContent = '課表已儲存到你的帳號。';
     } catch (error) {
-      editor.conflicts.textContent = '儲存失敗，請確認網路連線或重新登入後再試。';
-      editor.conflicts.hidden = false;
+      showError('儲存失敗，請確認網路連線後再試一次。');
     } finally {
       saving = false;
       editor.saveButton.textContent = saveLabel;
@@ -498,8 +518,11 @@
     editor.openButton.addEventListener('click', openEditor);
     editor.cancelButton.addEventListener('click', () => closeEditor(false));
     editor.saveButton.addEventListener('click', saveEditor);
+    // 在搜尋框按 Enter 會觸發瀏覽器原生送出，但課程清單只有 saveEditor 會帶上
+    editor.form.addEventListener('submit', (event) => event.preventDefault());
     editor.clearButton.addEventListener('click', () => {
       draft = new Set(data.requiredIds);
+      showError('');
       renderEditor();
       editor.tabs[1].tab.focus();
     });

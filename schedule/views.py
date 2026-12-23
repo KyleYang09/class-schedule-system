@@ -6,6 +6,7 @@ from django.contrib import messages
 from django.contrib.auth import logout
 from django.contrib.auth.decorators import login_required
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.http import Http404, JsonResponse
 from django.shortcuts import redirect, render
 from django.utils import timezone
@@ -28,6 +29,13 @@ class EmailCodeView(ConfirmEmailVerificationCodeView):
     # allauth 65.21.0 漏寫這個方法，更改信箱時格式不正確會變成 500
     def _change_form_invalid(self, form):
         return self.render_to_response(self.get_context_data(form=form))
+
+    def dispatch(self, request, *args, **kwargs):
+        response = super().dispatch(request, *args, **kwargs)
+        # 驗證完成後重新整理這一頁，allauth 會帶到信箱管理頁，改成回到課表
+        if request.method == 'GET' and request.user.is_authenticated and response.status_code == 302:
+            return redirect('my_timetable')
+        return response
 
 
 def _minutes_between(earlier, later):
@@ -157,8 +165,12 @@ def class_timetable(request, pk=None):
 
 
 def teacher_timetable(request, pk=None):
+    visible = Q(is_approved=True)
+    if request.user.is_authenticated:
+        # 還沒核准的教師只有本人看得到，否則本人的首頁會變成 404
+        visible |= Q(pk__in=Profile.objects.filter(user=request.user, teacher__isnull=False).values('teacher'))
     return _timetable_page(
-        request, pk, Teacher.objects.filter(is_approved=True), 'teacher',
+        request, pk, Teacher.objects.filter(visible), 'teacher',
         lambda slot: slot.class_group.name, 'teacher',
     )
 
@@ -241,6 +253,9 @@ def my_timetable(request):
 def update_my_timetable(request):
     if request.method != 'POST':
         return JsonResponse({'error': '請使用 POST 儲存課表。'}, status=405)
+    # 瀏覽器直接送出表單時不會帶課程清單，不能當成「全部退選」
+    if request.headers.get('X-Requested-With') != 'XMLHttpRequest':
+        return JsonResponse({'error': '課表沒有儲存，請回到課表頁按「儲存變更」。'}, status=400)
     profile = Profile.objects.select_related('class_group').filter(
         user=request.user, role=Profile.Role.STUDENT
     ).first()
@@ -249,22 +264,26 @@ def update_my_timetable(request):
 
     try:
         requested_ids = {int(value) for value in request.POST.getlist('course_ids')}
+        removed_ids = {int(value) for value in request.POST.getlist('removed_ids')}
     except (TypeError, ValueError):
         return JsonResponse({'error': '課程資料無效，請重新整理後再試。'}, status=400)
 
-    courses = Course.objects.filter(pk__in=requested_ids)
-    if courses.count() != len(requested_ids):
+    # 在 Python 比對而不是用 pk__in 查詢，超出資料庫整數範圍的編號才不會變成 500
+    if requested_ids - set(Course.objects.values_list('id', flat=True)):
         return JsonResponse({'error': '部分課程已不存在，請重新整理課表。'}, status=400)
 
-    base_courses = Course.objects.filter(class_group=profile.class_group) if profile.class_group_id else Course.objects.none()
-    base_ids = set(base_courses.values_list('id', flat=True))
-    required_ids = set(base_courses.filter(is_required=True).values_list('id', flat=True))
-    missing_required = required_ids - requested_ids
-    if missing_required:
-        return JsonResponse({'error': '必修課程不可退選，請保留所有必修課程。'}, status=400)
+    base_ids, required_ids, current_ids, overrides = _course_override_state(request.user, profile)
+    locked_ids = required_ids & removed_ids
+    if locked_ids:
+        names = '、'.join(Course.objects.filter(pk__in=locked_ids).values_list('name', flat=True))
+        return JsonResponse({'error': f'「{names}」是必修課，不能退選。請重新整理頁面後再試。'}, status=400)
+
+    # 打開頁面後才新增的課，學生沒看過也沒按移除，不能當成退選
+    unseen_ids = current_ids - requested_ids - removed_ids
+    selected_ids = requested_ids | unseen_ids
 
     overlaps = {}
-    slots = Slot.objects.filter(course_id__in=requested_ids).select_related(
+    slots = Slot.objects.filter(course_id__in=selected_ids).select_related(
         'course', 'period'
     )
     for slot in slots:
@@ -281,19 +300,17 @@ def update_my_timetable(request):
     ]
     if conflicts:
         return JsonResponse({
-            'error': '課表有時段衝突，請調整選課後再儲存。',
+            'error': (
+                '課程資料在你編輯時更新了，和目前的選課衝堂，請重新整理頁面後再調整。' if unseen_ids
+                else '課表有時段衝突，請調整選課後再儲存。'
+            ),
             'conflicts': conflicts,
         }, status=409)
 
-    current_overrides = {
-        override.course_id: override
-        for override in CourseOverride.objects.filter(user=request.user)
-    }
-    all_relevant_ids = base_ids | requested_ids | set(current_overrides)
     with transaction.atomic():
-        for course_id in all_relevant_ids:
+        for course_id in base_ids | selected_ids | set(overrides):
             is_default = course_id in base_ids
-            is_selected = course_id in requested_ids or course_id in required_ids
+            is_selected = course_id in selected_ids
             if is_default == is_selected:
                 CourseOverride.objects.filter(user=request.user, course_id=course_id).delete()
                 continue
@@ -304,7 +321,12 @@ def update_my_timetable(request):
                 defaults={'action': action},
             )
 
-    return JsonResponse({'ok': True, 'selectedIds': sorted(requested_ids)})
+    if unseen_ids:
+        messages.success(request, '課表已儲存。課程資料在你編輯時有更新，請確認下面的課表。')
+    return JsonResponse({
+        'ok': True, 'selectedIds': sorted(selected_ids), 'reload': bool(unseen_ids),
+    })
+
 
 @login_required
 def onboarding(request):

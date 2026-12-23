@@ -9,13 +9,11 @@ admin.site.index_title = '資料管理'
 
 admin.site.register([ClassGroup, Room, Period])
 
-USER_MODEL_META = get_user_model()._meta
-USER_DELETE_PERMISSION = (
-    f'{USER_MODEL_META.app_label}.delete_{USER_MODEL_META.model_name}'
-)
-USER_DELETE_ROUTES = {
-    f'{USER_MODEL_META.app_label}_{USER_MODEL_META.model_name}_delete',
-    f'{USER_MODEL_META.app_label}_{USER_MODEL_META.model_name}_changelist',
+# 選課異動不能單獨刪除，只會跟著使用者或課程一起刪除（頁面 → 需要的權限）
+OVERRIDE_DELETE_ROUTES = {
+    f'{meta.app_label}_{meta.model_name}_{page}': f'{meta.app_label}.delete_{meta.model_name}'
+    for meta in (get_user_model()._meta, Course._meta)
+    for page in ('delete', 'changelist')
 }
 
 
@@ -43,11 +41,8 @@ class CourseOverrideAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         route = getattr(request, 'resolver_match', None)
-        return bool(
-            route
-            and route.url_name in USER_DELETE_ROUTES
-            and request.user.has_perm(USER_DELETE_PERMISSION)
-        )
+        permission = OVERRIDE_DELETE_ROUTES.get(route.url_name) if route else None
+        return bool(permission and request.user.has_perm(permission))
 
 
 @admin.register(Slot)

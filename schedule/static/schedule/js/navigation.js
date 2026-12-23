@@ -1,16 +1,13 @@
-(() => {
-  const account = document.getElementById('account-menu');
-  if (!account) return;
-
+document.querySelectorAll('details.nav-group').forEach((group) => {
   document.addEventListener('click', (event) => {
-    if (!account.contains(event.target)) account.open = false;
+    if (!group.contains(event.target)) group.open = false;
   });
   document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || !account.open) return;
-    account.open = false;
-    account.querySelector('summary').focus();
+    if (event.key !== 'Escape' || !group.open) return;
+    group.open = false;
+    group.querySelector('summary').focus();
   });
-})();
+});
 
 (() => {
   const button = document.getElementById('menu-toggle');

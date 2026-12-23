@@ -6,12 +6,13 @@ from urllib.parse import parse_qs, urlsplit
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Permission
 from django.core import mail
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils.html import strip_tags
 from allauth.account.models import EmailAddress
@@ -696,6 +697,351 @@ class LineSignupTests(TestCase):
         for name in ('line_login', 'socialaccount_login_cancelled', 'socialaccount_login_error'):
             with self.subTest(name):
                 self.assertTemplateUsed(self.client.get(reverse(name)), 'account/auth_base.html')
+
+
+class SaveTimetableTests(ScheduleData):
+    def setUp(self):
+        self.course.is_required = False
+        self.course.save()
+        self.user = login_student(self.client, self.class_a)
+        self.url = reverse('update_my_timetable')
+
+    def save(self, *courses, removed=()):
+        return self.client.post(
+            self.url, {
+                'course_ids': [course.pk for course in courses],
+                'removed_ids': [course.pk for course in removed],
+            },
+            headers={'X-Requested-With': 'XMLHttpRequest'},
+        )
+
+    def test_native_form_submit_keeps_the_timetable(self):
+        # 在搜尋框按 Enter 時，瀏覽器會直接送出沒有課程清單的表單
+        response = self.client.post(self.url, {})
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(CourseOverride.objects.exists())
+        self.assertEqual(self.client.get('/').context['data']['selectedIds'], [self.course.pk])
+
+    def test_editor_can_still_remove_every_elective(self):
+        self.assertEqual(self.save(removed=[self.course]).status_code, 200)
+        self.assertEqual(self.client.get('/').context['data']['selectedIds'], [])
+
+    def test_editor_saves_course_from_another_class(self):
+        self.assertEqual(self.save(self.course, self.other).status_code, 200)
+        self.assertEqual(
+            self.client.get('/').context['data']['selectedIds'],
+            sorted([self.course.pk, self.other.pk]),
+        )
+
+
+    def test_course_added_while_editing_is_not_dropped(self):
+        added = Course.objects.create(
+            class_group=self.class_a, name='新開選修', teacher=self.teacher_b, is_required=False,
+        )
+        response = self.save(self.course)
+        self.assertEqual(response.json()['selectedIds'], sorted([self.course.pk, added.pk]))
+        self.assertTrue(response.json()['reload'])
+        self.assertFalse(CourseOverride.objects.exists())
+
+    def test_required_course_added_while_editing_is_included(self):
+        added = Course.objects.create(class_group=self.class_a, name='新開必修', teacher=self.teacher_b)
+        response = self.save(removed=[self.course])
+        self.assertEqual(response.json().get('selectedIds'), [added.pk])
+
+    def test_conflict_with_unseen_course_asks_for_reload(self):
+        added = Course.objects.create(class_group=self.class_a, name='新開必修', teacher=self.teacher_a)
+        self.slot(added, 1, self.p1)
+        self.slot(self.other, 1, self.p1, self.room_b)
+        response = self.save(self.course, self.other)
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('重新整理', response.json()['error'])
+
+    def test_dropped_course_stays_dropped_on_next_save(self):
+        self.save(removed=[self.course])
+        response = self.save(self.other)
+        self.assertEqual(response.json()['selectedIds'], [self.other.pk])
+        self.assertFalse(response.json()['reload'])
+
+    def test_removing_required_course_names_it(self):
+        self.course.is_required = True
+        self.course.save()
+        response = self.save(removed=[self.course])
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('程式設計', response.json()['error'])
+
+    def test_invalid_course_ids_are_rejected(self):
+        for value in ('99999999999999999999', '-1', '0', 'abc'):
+            with self.subTest(value=value):
+                response = self.client.post(
+                    self.url, {'course_ids': value}, headers={'X-Requested-With': 'XMLHttpRequest'},
+                )
+                self.assertEqual(response.status_code, 400)
+
+
+class PendingTeacherTests(ScheduleData):
+    NOTE = '等待管理員核准'
+
+    def log_in_as_new_teacher(self, username='newbie', name='新老師'):
+        user = get_user_model().objects.create_user(username=username, email=f'{username}@example.com')
+        self.client.force_login(user)
+        self.onboarding = self.client.post(reverse('onboarding'), {
+            'role': 'teacher', 'teacher_choice': 'new', 'new_teacher_name': name,
+        })
+        return Teacher.objects.get(name=name)
+
+    def test_new_teacher_sees_own_timetable_before_approval(self):
+        teacher = self.log_in_as_new_teacher()
+        self.assertFalse(teacher.is_approved)
+        response = self.client.get('/', follow=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['current'], teacher)
+        self.assertContains(response, self.NOTE)
+
+    def test_note_disappears_after_approval(self):
+        teacher = self.log_in_as_new_teacher()
+        Teacher.objects.filter(pk=teacher.pk).update(is_approved=True)
+        self.assertNotContains(self.client.get('/', follow=True), self.NOTE)
+
+    def test_pending_teacher_stays_hidden_from_everyone_else(self):
+        teacher = self.log_in_as_new_teacher()
+        url = reverse('teacher_timetable', args=[teacher.pk])
+        self.client.logout()
+        for log_in in (lambda: None, lambda: login_student(self.client, self.class_a)):
+            log_in()
+            self.assertEqual(self.client.get(url).status_code, 404)
+            self.assertNotContains(self.client.get(reverse('teacher_index')), teacher.name)
+
+
+    def test_second_account_can_use_the_same_pending_name(self):
+        # 同一位老師先後用信箱和 LINE 註冊，第二次時名字還在等待核准
+        teacher = self.log_in_as_new_teacher()
+        self.log_in_as_new_teacher(username='line-account')
+        self.assertRedirects(self.onboarding, reverse('my_timetable'), fetch_redirect_response=False)
+        self.assertEqual(teacher.profiles.count(), 2)
+
+    def test_approved_name_must_be_chosen_from_the_list(self):
+        self.log_in_as_new_teacher(name=self.teacher_a.name)
+        self.assertContains(self.onboarding, '請從清單選擇')
+        self.assertFalse(Profile.objects.exists())
+
+
+class PeriodAdminTests(ScheduleData):
+    def test_overlapping_period_is_rejected(self):
+        for start, end in (((8, 30), (9, 30)), ((8, 0), (12, 0)), ((8, 20), (8, 30))):
+            with self.subTest(start=start), self.assertRaisesMessage(ValidationError, '第 1 節'):
+                Period(code='X', start_time=time(*start), end_time=time(*end)).full_clean()
+
+    def test_adjacent_period_and_editing_itself_are_allowed(self):
+        Period(code='X', start_time=time(9, 5), end_time=time(9, 10)).full_clean()
+        self.p1.end_time = time(9, 0)
+        self.p1.full_clean()
+
+
+@override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
+class SitePagesTests(ScheduleData):
+    PASSWORD = 'a-long-Unusual-pass-42'
+
+    def setUp(self):
+        cache.clear()
+        self.user = login_student(self.client, self.class_a)
+        self.user.set_password(self.PASSWORD)
+        self.user.save()
+        EmailAddress.objects.create(user=self.user, email=self.user.email, verified=True, primary=True)
+        self.client.force_login(self.user, backend='django.contrib.auth.backends.ModelBackend')
+
+    def test_account_pages_use_site_layout(self):
+        for name in (
+            'account_email', 'account_change_password', 'account_reauthenticate',
+            'account_inactive', 'socialaccount_connections',
+        ):
+            with self.subTest(name=name):
+                response = self.client.get(reverse(name))
+                self.assertEqual(response.status_code, 200)
+                self.assertTemplateUsed(response, 'account/auth_base.html')
+
+    def test_line_user_without_password_gets_styled_set_password_page(self):
+        self.user.set_unusable_password()
+        self.user.save()
+        self.client.force_login(self.user, backend='django.contrib.auth.backends.ModelBackend')
+        url = reverse('account_set_password')
+        self.assertTemplateUsed(self.client.get(url), 'account/auth_base.html')
+        self.client.post(url, {'password1': self.PASSWORD, 'password2': self.PASSWORD})
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(self.PASSWORD))
+
+    def test_change_password_works_and_reports_result(self):
+        url = reverse('account_change_password')
+        new = 'another-Unusual-pass-77'
+        response = self.client.post(url, {
+            'oldpassword': 'wrong', 'password1': new, 'password2': new,
+        })
+        self.assertContains(response, 'auth-form__error')
+        response = self.client.post(url, {
+            'oldpassword': self.PASSWORD, 'password1': new, 'password2': new,
+        }, follow=True)
+        self.assertContains(response, 'class="notice"')
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(new))
+
+    def test_email_page_can_add_and_remove_address(self):
+        url = reverse('account_email')
+        extra = EmailAddress.objects.create(user=self.user, email='extra@example.com')
+        response = self.client.get(url)
+        self.assertContains(response, 'value="extra@example.com"')
+        self.assertContains(response, 'name="action_add"')
+        self.client.post(url, {'action_remove': '', 'email': extra.email})
+        self.assertFalse(EmailAddress.objects.filter(pk=extra.pk).exists())
+
+    def test_adding_an_address_can_be_cancelled_without_logging_out(self):
+        self.client.post(reverse('account_email'), {'action_add': '', 'email': 'second@example.com'})
+        page = self.client.get(reverse('account_email_verification_sent'))
+        self.assertContains(page, '取消，返回信箱設定')
+        self.assertNotContains(page, '返回登入')
+        code = re.search(r'^Verification code: (\d{6})$', mail.outbox[0].body, re.M)[1]
+        response = self.client.post(reverse('account_email_verification_sent'), {'code': code}, follow=True)
+        self.assertTemplateUsed(response, 'schedule/my_timetable.html')
+        self.assertContains(response, 'second@example.com')
+        self.assertTrue(EmailAddress.objects.get(email='second@example.com').verified)
+
+    def test_connections_page_lists_and_removes_line(self):
+        account = SocialAccount.objects.create(user=self.user, provider='line', uid='U1')
+        url = reverse('socialaccount_connections')
+        self.assertContains(self.client.get(url), f'value="{account.pk}"')
+        self.client.post(url, {'account': account.pk})
+        self.assertFalse(SocialAccount.objects.exists())
+
+    def test_reloading_code_page_after_verification_returns_to_timetable(self):
+        response = self.client.get(reverse('account_email_verification_sent'))
+        self.assertRedirects(response, reverse('my_timetable'), fetch_redirect_response=False)
+
+    def test_login_message_does_not_show_up_after_logout(self):
+        self.client.logout()
+        self.client.post(reverse('account_login'), {'login': self.user.email, 'password': self.PASSWORD})
+        self.client.get('/')
+        response = self.client.post(reverse('account_logout'), follow=True)
+        self.assertEqual([str(message) for message in response.context['messages']], ['您已登出。'])
+
+    def test_messages_show_on_timetable_pages(self):
+        for url in ('/', reverse('class_index')):
+            with self.subTest(url=url), patch(
+                'django.contrib.messages.context_processors.get_messages', return_value=['已完成'],
+            ):
+                self.assertContains(self.client.get(url), '已完成', count=1)
+
+    def test_empty_day_says_today_only_for_today(self):
+        response = self.client.get(reverse('class_index'))
+        self.assertNotContains(response, '今天沒有課程')  # 沒有任何時段時不顯示課表
+        today = response.context['today']
+        self.slot(self.course, today % 7 + 1, self.p1)
+        response = self.client.get(reverse('class_index'))
+        self.assertContains(response, '今天沒有課程', count=1)
+        self.assertContains(response, '這天沒有課程', count=5)
+
+    def test_password_reset_pages_have_no_developer_notes(self):
+        self.assertNotContains(self.client.get(reverse('account_reset_password_done')), 'runserver')
+
+    def test_password_reset_email_uses_system_name(self):
+        self.client.post(reverse('account_reset_password'), {'email': self.user.email})
+        self.assertIn('課表維護系統 使用者', mail.outbox[0].body)
+
+    def test_expired_form_page_is_readable(self):
+        client = Client(enforce_csrf_checks=True)
+        response = client.post(reverse('account_login'), {'login': 'a'})
+        self.assertContains(response, '頁面已過期', status_code=403)
+        self.assertNotContains(response, 'DEBUG', status_code=403)
+
+    def test_signup_form_error_is_shown_once(self):
+        self.client.logout()
+        with patch('allauth.account.forms.SignupForm.clean', side_effect=ValidationError('整體錯誤')):
+            response = self.client.post(reverse('account_signup'), {'email': 'x@example.com'})
+        self.assertContains(response, '整體錯誤', count=1)
+
+
+class CourseOverrideAdminTests(ScheduleData):
+    def setUp(self):
+        student = get_user_model().objects.create_user(username='s', email='s@example.com')
+        self.override = CourseOverride.objects.create(user=student, course=self.other, action='add')
+        self.staff = login_staff(self.client)
+
+    def allow(self, *codenames):
+        self.staff.user_permissions.set(Permission.objects.filter(
+            content_type__app_label='schedule', codename__in=codenames,
+        ))
+
+    def test_course_with_overrides_can_be_deleted(self):
+        self.allow('view_course', 'delete_course', 'delete_slot')
+        url = reverse('admin:schedule_course_delete', args=[self.other.pk])
+        self.assertFalse(self.client.get(url).context['perms_lacking'])
+        self.client.post(url, {'post': 'yes'})
+        self.assertFalse(Course.objects.filter(pk=self.other.pk).exists())
+        self.assertFalse(CourseOverride.objects.exists())
+
+    def test_courses_with_overrides_can_be_deleted_in_bulk(self):
+        self.allow('view_course', 'delete_course', 'delete_slot')
+        self.client.post(reverse('admin:schedule_course_changelist'), {
+            'action': 'delete_selected', '_selected_action': self.other.pk, 'post': 'yes',
+        })
+        self.assertFalse(Course.objects.filter(pk=self.other.pk).exists())
+
+    def test_staff_without_course_permission_cannot_delete(self):
+        self.allow('view_course', 'delete_slot', 'delete_courseoverride')
+        url = reverse('admin:schedule_course_delete', args=[self.other.pk])
+        self.assertEqual(self.client.post(url, {'post': 'yes'}).status_code, 403)
+        self.assertTrue(CourseOverride.objects.exists())
+
+    def test_override_itself_cannot_be_deleted(self):
+        self.allow('view_courseoverride', 'delete_courseoverride', 'delete_course')
+        url = reverse('admin:schedule_courseoverride_delete', args=[self.override.pk])
+        self.assertEqual(self.client.post(url, {'post': 'yes'}).status_code, 403)
+        self.assertTrue(CourseOverride.objects.exists())
+
+
+@override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
+class SharedNetworkLimitTests(TestCase):
+    """同一間教室的人共用一個 IP，不能因為別人登入失敗或註冊就被擋住。"""
+    PASSWORD = 'a-long-Unusual-pass-42'
+    BLOCKED = '登入嘗試失敗次數過多'
+
+    def setUp(self):
+        cache.clear()
+        self.user = get_user_model().objects.create_user(
+            username='member', email='member@example.com', password=self.PASSWORD,
+        )
+        EmailAddress.objects.create(user=self.user, email=self.user.email, verified=True, primary=True)
+
+    def log_in(self, email, password):
+        return self.client.post(reverse('account_login'), {'login': email, 'password': password})
+
+    def test_other_peoples_failures_do_not_block_login(self):
+        for number in range(10):
+            self.log_in(f'classmate{number}@example.com', 'wrong')
+        self.assertEqual(self.log_in(self.user.email, self.PASSWORD).status_code, 302)
+
+    def test_guessing_one_account_is_still_blocked(self):
+        for _ in range(5):
+            self.assertNotContains(self.log_in(self.user.email, 'wrong'), self.BLOCKED)
+        self.assertContains(self.log_in(self.user.email, self.PASSWORD), self.BLOCKED)
+
+    def test_a_whole_class_can_log_in_at_once(self):
+        statuses = set()
+        for _ in range(50):
+            self.client.logout()
+            statuses.add(self.log_in(self.user.email, self.PASSWORD).status_code)
+        self.assertEqual(statuses, {302})
+
+    def sign_up(self, count):
+        return [
+            self.client.post(reverse('account_signup'), {
+                'email': f'student{number}@example.com', 'password1': '123', 'password2': '123',
+            }).status_code
+            for number in range(count)
+        ]
+
+    def test_a_whole_class_can_sign_up(self):
+        self.assertEqual(set(self.sign_up(100)), {200})
+
+    def test_signup_flood_is_still_blocked(self):
+        self.assertEqual(self.sign_up(201)[-1], 429)
 
 
 class AccountMenuTests(ScheduleData):

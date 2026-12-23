@@ -7,6 +7,8 @@
   <link rel="stylesheet" href="{% asset 'schedule/css/auth.css' %}">
 {% endblock %}
 
+{% block messages %}{% endblock %}
+
 {% block content %}
   <div class="auth">
     <header class="content__head auth__head">
@@ -16,13 +18,7 @@
       </div>
     </header>
 
-    {% if messages %}
-      <ul class="auth__messages">
-        {% for message in messages %}
-          <li class="notice" role="status">{{ message }}</li>
-        {% endfor %}
-      </ul>
-    {% endif %}
+    {% include 'schedule/_messages.html' %}
 
     <div class="board auth__board">
       {% block auth_body %}{% endblock %}

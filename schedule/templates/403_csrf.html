@@ -1,0 +1,19 @@
+{% extends 'schedule/base.html' %}
+{% load assets %}
+{% block title %}頁面已過期・{% endblock %}
+{% block head %}
+  <link rel="stylesheet" href="{% asset 'schedule/css/error.css' %}">
+{% endblock %}
+{% block content %}
+<section class="lost" aria-labelledby="lost-title">
+  <p class="lost__code" aria-hidden="true">403</p>
+  <div class="lost__body">
+    <h1 id="lost-title">頁面已過期</h1>
+    <p>這個頁面開太久，或你在其他分頁重新登入過，所以剛才的內容沒有送出。請重新開啟頁面再操作一次；如果一直出現，請確認瀏覽器沒有封鎖 Cookie。</p>
+    <div class="lost__actions">
+      <a class="btn" href="{{ request.path }}">重新開啟頁面</a>
+      <a class="btn btn--quiet" href="{% url 'my_timetable' %}">回到我的課表</a>
+    </div>
+  </div>
+</section>
+{% endblock %}

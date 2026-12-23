@@ -35,6 +35,9 @@
           <span>{{ today_date|date:'l' }}</span>
         </time>
       </header>
+      {% if kind == 'teacher' and not current.is_approved %}
+        <div class="notice">你的姓名正在等待管理員核准，核准前只有你看得到這個頁面。</div>
+      {% endif %}
       {% if lesson_count %}
         {% include 'schedule/_grid.html' with label=current.name %}
       {% else %}
