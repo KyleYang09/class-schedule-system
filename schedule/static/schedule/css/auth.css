@@ -1,5 +1,6 @@
 .site-header .nav,
 .site-header .admin-link,
+.site-header .account-menu,
 .site-header .menu-toggle { display: none; }
 .site-header .header-tools { margin-left: auto; }
 
@@ -137,6 +138,27 @@
 .auth__foot a { margin-left: var(--space-2); font-weight: 800; }
 .auth__foot a:first-child { margin-left: 0; }
 .auth__foot a + a { margin-left: var(--space-5); }
+.auth__foot--account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2) var(--space-5);
+}
+.auth__foot--account span { flex-basis: 100%; overflow-wrap: anywhere; font-size: 0.875rem; }
+.auth__foot--account a { margin: 0; }
+.link-button {
+  min-height: 44px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 800;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.link-button:hover { color: var(--umber); }
 .auth__foot a { transition: color 0.18s ease, text-decoration-color 0.18s ease; }
 .auth__foot a:hover { color: var(--umber); }
 
@@ -157,6 +179,7 @@
   border-top: 1px dashed var(--stone);
 }
 .auth-hint--first { margin-top: 0; padding-top: 0; border-top: 0; margin-bottom: var(--space-4); }
+.auth-form--after-hint { margin-top: var(--space-5); padding-top: var(--space-5); border-top: 1px dashed var(--stone); }
 .auth-hint h2 {
   margin-bottom: var(--space-2);
   font-size: 0.875rem;
