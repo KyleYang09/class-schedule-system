@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 
+from allauth.account.views import ConfirmEmailVerificationCodeView
 from allauth.core import ratelimit
 from django.contrib import messages
 from django.contrib.auth import logout
@@ -21,6 +22,12 @@ TILE_PADDING = 28
 WEEKDAY_LABELS = dict(Weekday.choices)
 LUNCH_MARKER = (12, 30)
 BREAK_MINUTES = 60
+
+
+class EmailCodeView(ConfirmEmailVerificationCodeView):
+    # allauth 65.21.0 漏寫這個方法，更改信箱時格式不正確會變成 500
+    def _change_form_invalid(self, form):
+        return self.render_to_response(self.get_context_data(form=form))
 
 
 def _minutes_between(earlier, later):

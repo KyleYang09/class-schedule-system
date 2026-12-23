@@ -324,3 +324,18 @@
 }
 .auth-form input.auth-code::placeholder { font-size: 1rem; font-weight: 400; letter-spacing: 0.08em; color: var(--umber); }
 .auth-resend { margin-top: var(--space-4); }
+.auth-email + .auth-change { margin-top: calc(var(--space-2) - var(--space-5)); }
+.auth-change { margin-bottom: var(--space-4); }
+.auth-change summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--ink);
+  font-size: 0.9375rem;
+  font-weight: 800;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.auth-change summary:hover { color: var(--umber); }
+.auth-change[open] { padding-bottom: var(--space-5); border-bottom: 1px dashed var(--stone); }
+.auth-change .auth-form { margin-top: var(--space-2); }
