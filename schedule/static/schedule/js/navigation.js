@@ -1,4 +1,18 @@
 (() => {
+  const account = document.getElementById('account-menu');
+  if (!account) return;
+
+  document.addEventListener('click', (event) => {
+    if (!account.contains(event.target)) account.open = false;
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !account.open) return;
+    account.open = false;
+    account.querySelector('summary').focus();
+  });
+})();
+
+(() => {
   const button = document.getElementById('menu-toggle');
   const nav = document.getElementById('site-nav');
   if (!button || !nav) return;

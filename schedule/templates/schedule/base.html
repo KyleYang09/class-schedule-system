@@ -33,10 +33,21 @@
             <a href="{% url 'jai_chen' %}"{% if nav == 'jai_chen' %} aria-current="page"{% endif %}>jia_chen的課表</a>
           </div>
         </details>
-        <a class="nav__admin-link" href="{% url 'admin:index' %}">資料管理</a>
+        {% if user.is_staff %}<a class="nav__admin-link" href="{% url 'admin:index' %}">資料管理</a>{% endif %}
+        <div class="nav__account">
+          {% if user.is_authenticated %}{% include 'schedule/_account_items.html' %}{% else %}<a class="account__item" href="{% url 'account_login' %}">登入</a>{% endif %}
+        </div>
       </nav>
       <div class="header-tools">
-        <a class="admin-link" href="{% url 'admin:index' %}">資料管理</a>
+        {% if user.is_staff %}<a class="admin-link" href="{% url 'admin:index' %}">資料管理</a>{% endif %}
+        {% if user.is_authenticated %}
+          <details class="nav-group account-menu" id="account-menu">
+            <summary>帳號</summary>
+            <div class="nav-group__menu">{% include 'schedule/_account_items.html' %}</div>
+          </details>
+        {% else %}
+          <a class="admin-link" href="{% url 'account_login' %}">登入</a>
+        {% endif %}
         <button type="button" class="theme-toggle" id="theme-toggle" aria-pressed="false">
           <span class="sr-only">深色模式</span>
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">

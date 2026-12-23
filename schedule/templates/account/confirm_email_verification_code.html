@@ -8,6 +8,19 @@
   <p class="auth-email-label">收件信箱</p>
   <p class="auth-email">{{ email }}</p>
 
+  {% if can_change %}
+    <details class="auth-change"{% if change_form.errors %} open{% endif %}>
+      <summary>信箱打錯了？更改信箱</summary>
+      <form class="auth-form" method="post" action="{% url 'account_email_verification_sent' %}" data-pending="寄送中…" novalidate>
+        {% csrf_token %}
+        <input type="hidden" name="action" value="change">
+        {% include "account/_fields.html" with form=change_form %}
+        {{ redirect_field }}
+        <button type="submit" class="btn btn--quiet auth-form__submit">寄到新信箱</button>
+      </form>
+    </details>
+  {% endif %}
+
   <form class="auth-form" method="post" action="{% url 'account_email_verification_sent' %}" data-pending="驗證中…" novalidate>
     {% csrf_token %}
     {% include "account/_fields.html" with form=verify_form %}
@@ -19,13 +32,14 @@
     <h2>沒有收到信？</h2>
     <ul>
       <li>先檢查垃圾郵件匣，信件可能稍有延遲</li>
+      <li>如果信裡說這個信箱已經註冊過，請改用信箱和密碼登入</li>
       <li>重新寄送後，請使用最新一封信裡的驗證碼</li>
       <li>驗證碼輸入錯誤 3 次就會失效，重新登入可再取得一組</li>
     </ul>
   </div>
 
   {% if can_resend %}
-    <form class="auth-resend" method="post" action="{% url 'account_email_verification_sent' %}" data-pending="寄送中…">
+    <form class="auth-resend" method="post" action="{% url 'account_email_verification_sent' %}" data-pending="寄送中…" data-wait="10">
       {% csrf_token %}
       <input type="hidden" name="action" value="resend">
       {{ redirect_field }}
@@ -35,7 +49,10 @@
 {% endblock %}
 
 {% block auth_foot %}
-  <p class="auth__foot">
-    信箱打錯了？<a href="{% url 'account_signup' %}" data-auth-transition="back">重新註冊</a>
-  </p>
+  {# 驗證完成前，登入和註冊頁都會導回這裡，所以要用登出來清除等待中的驗證 #}
+  <form class="auth__foot" method="post" action="{% url 'account_logout' %}">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{% url 'account_login' %}">
+    要重新註冊或換帳號？<button type="submit" class="link-button">返回登入</button>
+  </form>
 {% endblock %}

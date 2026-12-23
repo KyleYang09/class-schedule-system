@@ -40,13 +40,13 @@
       {% else %}
         <div class="empty">
           <h2>還沒有安排任何課程</h2>
-          <p>{% if kind == 'class' %}這個班級{% else %}這位教師{% endif %}目前沒有上課時段。可以到「資料管理」新增課程與時段。</p>
+          <p>{% if kind == 'class' %}這個班級{% else %}這位教師{% endif %}目前沒有上課時段。{% if user.is_staff %}可以到「資料管理」新增課程與時段。{% endif %}</p>
         </div>
       {% endif %}
     {% else %}
       <div class="empty">
         <h2>還沒有{% if kind == 'class' %}班級{% else %}教師{% endif %}資料</h2>
-        <p>請先到「資料管理」建立資料,或在終端機執行 <code>python manage.py seed_demo_data</code> 載入示範資料。</p>
+        <p>{% if user.is_staff %}請先到「資料管理」建立資料,或在終端機執行 <code>python manage.py seed_demo_data</code> 載入示範資料。{% else %}課表資料還在準備中，請稍後再來查看。{% endif %}</p>
       </div>
     {% endif %}
   </section>

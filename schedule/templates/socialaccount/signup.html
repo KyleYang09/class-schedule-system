@@ -1,0 +1,26 @@
+{% extends "account/auth_base.html" %}
+
+{% block auth_title %}填寫信箱{% endblock %}
+{% block heading %}再填一個信箱就完成{% endblock %}
+{% block lead %}LINE 登入成功。第一次使用需要驗證信箱，之後按 LINE 就能直接登入{% endblock %}
+
+{% block auth_body %}
+  <form class="auth-form" method="post" action="{% url 'socialaccount_signup' %}" data-pending="寄送驗證碼中…" novalidate>
+    {% csrf_token %}
+    {% if form.non_field_errors %}
+      <div class="auth-form__alert" role="alert" tabindex="-1">
+        {% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+      </div>
+    {% endif %}
+
+    {% include "account/_fields.html" %}
+    {{ redirect_field }}
+
+    <button type="submit" class="btn auth-form__submit">寄送驗證碼</button>
+    <p class="auth-form__aside">請填還沒在這裡註冊過的信箱，我們會寄 6 位數驗證碼給你</p>
+  </form>
+{% endblock %}
+
+{% block auth_foot %}
+  <p class="auth__foot">已經用信箱註冊過？<a href="{% url 'account_login' %}" data-auth-transition="back">改用信箱登入</a></p>
+{% endblock %}

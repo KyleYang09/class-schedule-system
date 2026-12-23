@@ -1,0 +1,3 @@
+<p class="account__email"><span>目前登入</span>{{ user.email|default:user.username }}</p>
+{% include 'schedule/_logout_form.html' %}
+{% if not user.is_staff %}<a class="account__item account__item--quiet" href="{% url 'delete_account' %}">刪除帳號</a>{% endif %}

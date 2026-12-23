@@ -84,6 +84,25 @@
     });
   });
 
+  // 同一個信箱 10 秒內只能寄一次，太早按會得到 429，所以先倒數再開放
+  document.querySelectorAll('form[data-wait]').forEach(function (form) {
+    var button = form.querySelector('button[type="submit"]');
+    var label = button.textContent;
+    var endsAt = Date.now() + Number(form.dataset.wait) * 1000;
+    button.disabled = true;
+
+    (function tick() {
+      var seconds = Math.ceil((endsAt - Date.now()) / 1000);
+      if (seconds > 0) {
+        button.textContent = seconds + ' 秒後可重新寄送';
+        window.setTimeout(tick, 250);
+        return;
+      }
+      button.textContent = label;
+      button.disabled = false;
+    })();
+  });
+
   window.addEventListener('pageshow', function (event) {
     if (event.persisted) reset();
   });

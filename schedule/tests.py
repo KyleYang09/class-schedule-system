@@ -1,6 +1,8 @@
 import re
 from datetime import time
 from io import StringIO
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -13,10 +15,20 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils.html import strip_tags
 from allauth.account.models import EmailAddress
+from allauth.socialaccount.adapter import get_adapter
+from allauth.socialaccount.models import SocialAccount
 from dotenv import dotenv_values
 
-from .models import ClassGroup, Course, Period, Profile, Room, Slot, Teacher
+from .models import ClassGroup, Course, CourseOverride, Period, Profile, Room, Slot, Teacher
 from .views import build_grid, fits_vertically, period_rows, text_length
+
+
+def login_staff(client):
+    user = get_user_model().objects.create_user(
+        username='boss', email='boss@example.com', password='unused-password', is_staff=True
+    )
+    client.force_login(user)
+    return user
 
 
 def login_student(client, class_group=None):
@@ -502,3 +514,361 @@ class EmailCodeVerificationTests(TestCase):
         self.assertRedirects(response, self.verify_url)
         self.assertContains(self.client.get(self.verify_url), self.email)
         self.assertNotRegex(mail.outbox[0].body, r'Verification code|\b\d{6}\b')
+
+    def test_resend_too_soon_shows_styled_page_and_keeps_code(self):
+        self.sign_up()
+        code = self.sent_code()
+        response = self.client.post(self.verify_url, {'action': 'resend'})
+        self.assertContains(response, '操作太頻繁', status_code=429)
+        self.assertTemplateUsed(response, 'schedule/base.html')
+        self.assertContains(response, f'href="{self.verify_url}"', status_code=429)
+
+        response = self.client.post(self.verify_url, {'code': code})
+        self.assertRedirects(response, reverse('onboarding'))
+
+    def test_resend_button_waits_for_rate_limit(self):
+        self.sign_up()
+        self.assertContains(self.client.get(self.verify_url), 'data-wait="10"')
+
+    def test_registered_email_gets_chinese_notice(self):
+        self.sign_up()
+        cache.clear()
+        self.client_class().post(reverse('account_signup'), {
+            'email': self.email, 'password1': self.password, 'password2': self.password,
+        })
+        message = mail.outbox[-1]
+        self.assertEqual(message.subject, '這個信箱已經註冊過課表維護系統')
+        self.assertIn(reverse('account_reset_password'), message.body)
+        self.assertNotIn('You are receiving', message.body)
+
+    def change_email(self, email):
+        return self.client.post(self.verify_url, {'action': 'change', 'email': email})
+
+    def test_mistyped_email_can_be_changed(self):
+        self.sign_up('typo@example.com')
+        old_code = self.sent_code()
+        self.assertContains(self.client.get(self.verify_url), 'name="action" value="change"')
+
+        self.assertRedirects(self.change_email('Newcomer@Example.com'), self.verify_url)
+        self.assertEqual([address.lower() for address in mail.outbox[-1].to], [self.email])
+        self.assertNotEqual(self.sent_code(), old_code)
+
+        response = self.client.post(self.verify_url, {'code': self.sent_code()})
+        self.assertRedirects(response, reverse('onboarding'))
+        address = EmailAddress.objects.get()
+        self.assertEqual((address.email, address.verified), (self.email, True))
+        self.assertEqual(address.user.email, self.email)
+
+    def test_invalid_new_email_keeps_change_form_open(self):
+        self.sign_up()
+        response = self.change_email('not-an-email')
+        self.assertContains(response, '<details class="auth-change" open>')
+        self.assertContains(response, 'auth-form__error', count=1)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_changing_to_registered_email_sends_no_code(self):
+        user = get_user_model().objects.create_user(username='taken', email='taken@example.com')
+        EmailAddress.objects.create(user=user, email=user.email, verified=True, primary=True)
+        self.sign_up()
+        self.assertRedirects(self.change_email(user.email), self.verify_url)
+        self.assertEqual(mail.outbox[-1].subject, '這個信箱已經註冊過課表維護系統')
+
+        self.assertRedirects(self.change_email('another@example.com'), self.verify_url)
+        response = self.client.post(self.verify_url, {'code': self.sent_code()})
+        self.assertRedirects(response, reverse('onboarding'))
+
+    def leave_code_page(self):
+        page = self.client.get(self.verify_url)
+        self.assertNotContains(page, f'href="{reverse("account_signup")}"')
+        self.assertContains(page, f'action="{reverse("account_logout")}"')
+        response = self.client.post(reverse('account_logout'), {'next': reverse('account_login')})
+        self.assertRedirects(response, reverse('account_login'))
+        self.assertEqual(self.client.get(reverse('account_signup')).status_code, 200)
+
+    def test_can_leave_code_page(self):
+        # 還沒驗證完時，註冊頁和登入頁都會導回驗證碼頁，普通連結只會讓人原地打轉
+        self.sign_up()
+        for name in ('account_signup', 'account_login'):
+            self.assertRedirects(self.client.get(reverse(name)), self.verify_url)
+        self.leave_code_page()
+
+    def test_can_leave_code_page_when_email_was_already_registered(self):
+        user = get_user_model().objects.create_user(username='taken', email=self.email)
+        EmailAddress.objects.create(user=user, email=self.email, verified=True, primary=True)
+        self.sign_up()
+        self.leave_code_page()
+
+    def test_change_limit_resets_after_logging_in_again(self):
+        self.sign_up()
+        for number in range(2):
+            self.change_email(f'try{number}@example.com')
+        self.assertNotContains(self.client.get(self.verify_url), 'value="change"')
+        self.leave_code_page()
+        cache.clear()
+        self.client.post(
+            reverse('account_login'), {'login': 'try1@example.com', 'password': self.password}
+        )
+        self.assertContains(self.client.get(self.verify_url), 'value="change"')
+
+
+@patch(
+    'allauth.socialaccount.providers.line.views.LineOAuth2Adapter.get_access_token_data',
+    return_value={'access_token': 'token', 'token_type': 'Bearer'},
+)
+@patch('allauth.socialaccount.providers.line.views.LineOAuth2Adapter.complete_login')
+class LineSignupTests(TestCase):
+    email = 'line-user@example.com'
+
+    def setUp(self):
+        cache.clear()
+        self.signup_url = reverse('socialaccount_signup')
+        self.verify_url = reverse('account_email_verification_sent')
+
+    def log_in_with_line(self, complete_login, client=None):
+        """從按下「使用 LINE 登入」走到 LINE 導回網站，只替換掉對 LINE 的連線"""
+        client = client or self.client
+        complete_login.side_effect = lambda request, app, token, **kwargs: (
+            get_adapter().get_provider(request, 'line').sociallogin_from_response(
+                request, {'userId': 'U123', 'displayName': '小明'}
+            )
+        )
+        response = client.post(reverse('line_login') + '?process=login')
+        state = parse_qs(urlsplit(response.url).query)['state'][0]
+        return client.get(reverse('line_callback'), {'code': 'code', 'state': state})
+
+    def sent_code(self):
+        return re.search(r'^Verification code: (\d{6})$', mail.outbox[-1].body, re.MULTILINE)[1]
+
+    def test_first_login_asks_for_email_in_site_layout(self, complete_login, _):
+        self.assertRedirects(self.log_in_with_line(complete_login), self.signup_url)
+        page = self.client.get(self.signup_url)
+        self.assertTemplateUsed(page, 'account/auth_base.html')
+        self.assertContains(page, 'LINE')
+        self.assertContains(page, 'name="email"')
+        # 沒有 data-pending 就擋不住連按，第二次送出會變成 429
+        self.assertContains(page, 'data-pending=')
+
+    def test_email_code_completes_line_signup(self, complete_login, _):
+        self.log_in_with_line(complete_login)
+        response = self.client.post(self.signup_url, {'email': self.email})
+        self.assertRedirects(response, self.verify_url)
+        response = self.client.post(self.verify_url, {'code': self.sent_code()})
+        self.assertRedirects(response, reverse('onboarding'))
+        self.assertEqual(SocialAccount.objects.get(uid='U123').user.email, self.email)
+
+    def test_mistyped_email_can_be_changed(self, complete_login, _):
+        self.log_in_with_line(complete_login)
+        self.client.post(self.signup_url, {'email': 'typo@example.com'})
+
+        # 關掉網頁、換瀏覽器重新按 LINE 登入，仍會回到打錯的信箱，要能在這裡改掉
+        cache.clear()
+        other = self.client_class()
+        self.assertRedirects(self.log_in_with_line(complete_login, other), self.verify_url)
+        self.assertContains(other.get(self.verify_url), 'typo@example.com')
+        response = other.post(self.verify_url, {'action': 'change', 'email': self.email})
+        self.assertRedirects(response, self.verify_url)
+        self.assertEqual(mail.outbox[-1].to, [self.email])
+        response = other.post(self.verify_url, {'code': self.sent_code()})
+        self.assertRedirects(response, reverse('onboarding'))
+        self.assertEqual(SocialAccount.objects.get(uid='U123').user.email, self.email)
+
+        # 之後按 LINE 直接登入，不再要求驗證
+        response = self.log_in_with_line(complete_login, self.client_class())
+        self.assertRedirects(response, reverse('onboarding'))
+
+    def test_double_submit_shows_styled_page_and_line_login_recovers(self, complete_login, _):
+        other = self.client_class()
+        self.log_in_with_line(complete_login)
+        self.log_in_with_line(complete_login, other)
+        self.client.post(self.signup_url, {'email': self.email})
+        response = other.post(self.signup_url, {'email': self.email})
+        self.assertContains(response, '操作太頻繁', status_code=429)
+        self.assertTemplateUsed(response, 'schedule/base.html')
+        self.assertEqual(len(mail.outbox), 1)
+
+        cache.clear()
+        self.assertRedirects(self.log_in_with_line(complete_login, other), self.verify_url)
+        self.assertEqual(len(mail.outbox), 2)
+        response = other.post(self.verify_url, {'code': self.sent_code()})
+        self.assertRedirects(response, reverse('onboarding'))
+
+    def test_other_line_pages_use_site_layout(self, complete_login, _):
+        for name in ('line_login', 'socialaccount_login_cancelled', 'socialaccount_login_error'):
+            with self.subTest(name):
+                self.assertTemplateUsed(self.client.get(reverse(name)), 'account/auth_base.html')
+
+
+class AccountMenuTests(ScheduleData):
+    def setUp(self):
+        self.logout_form = f'<form class="account__logout" method="post" action="{reverse("account_logout")}">'
+
+    def test_admin_link_is_only_for_staff(self):
+        url = reverse('class_index')
+        self.assertNotContains(self.client.get(url), '資料管理')
+        login_student(self.client, self.class_a)
+        self.assertNotContains(self.client.get(url), '資料管理')
+        login_staff(self.client)
+        self.assertContains(self.client.get(url), f'href="{reverse("admin:index")}"')
+
+    def test_staff_opens_admin_without_second_login(self):
+        user = login_staff(self.client)
+        user.is_superuser = True
+        user.save()
+        self.assertEqual(self.client.get(reverse('admin:index')).status_code, 200)
+
+    def test_visitor_sees_login_link_instead_of_logout(self):
+        response = self.client.get(reverse('class_index'))
+        self.assertContains(response, f'href="{reverse("account_login")}"')
+        self.assertNotContains(response, self.logout_form)
+
+    def test_user_sees_email_logout_and_delete(self):
+        user = login_student(self.client, self.class_a)
+        response = self.client.get('/')
+        self.assertContains(response, user.email)
+        self.assertContains(response, self.logout_form)
+        self.assertContains(response, f'href="{reverse("delete_account")}"')
+        self.assertNotContains(response, f'href="{reverse("account_login")}"')
+
+    def test_staff_menu_has_logout_but_no_delete(self):
+        login_staff(self.client)
+        response = self.client.get(reverse('class_index'))
+        self.assertContains(response, self.logout_form)
+        self.assertNotContains(response, reverse('delete_account'))
+
+    def test_logout_ends_session(self):
+        login_student(self.client, self.class_a)
+        response = self.client.post(reverse('account_logout'), follow=True)
+        self.assertNotIn('_auth_user_id', self.client.session)
+        self.assertTemplateUsed(response, 'account/login.html')
+
+    def test_logout_page_uses_site_layout(self):
+        login_student(self.client, self.class_a)
+        response = self.client.get(reverse('account_logout'))
+        self.assertTemplateUsed(response, 'account/auth_base.html')
+
+    def test_onboarding_page_offers_logout_and_delete(self):
+        user = get_user_model().objects.create_user(username='new', email='new@example.com')
+        self.client.force_login(user)
+        page = self.client.get(reverse('onboarding')).content.decode()
+        board = page[page.index('<main'):]
+        self.assertIn(self.logout_form, board)
+        self.assertIn(reverse('delete_account'), board)
+        # onboarding.js 取頁面上第一個 data-pending 表單，必須是身分表單
+        first = page.index('data-pending')
+        self.assertIn(reverse('onboarding'), page[page.rindex('<form', 0, first):first])
+
+    def test_staff_with_profile_sees_own_timetable(self):
+        user = login_student(self.client, self.class_a)
+        user.is_staff = True
+        user.save()
+        self.assertTemplateUsed(self.client.get('/'), 'schedule/my_timetable.html')
+
+    def test_staff_without_profile_goes_to_class_timetable(self):
+        login_staff(self.client)
+        self.assertRedirects(self.client.get('/'), reverse('class_index'))
+
+
+class DeleteAccountTests(ScheduleData):
+    def setUp(self):
+        cache.clear()
+        self.url = reverse('delete_account')
+        self.users = get_user_model().objects
+
+    def log_in(self, password='right-password', **profile):
+        user = self.users.create_user(username='leaver', email='leaver@example.com', password=password)
+        EmailAddress.objects.create(user=user, email=user.email, verified=True, primary=True)
+        if profile:
+            Profile.objects.create(user=user, **profile)
+        self.client.force_login(user)
+        return user
+
+    def test_requires_login(self):
+        self.assertRedirects(
+            self.client.get(self.url), f"{reverse('account_login')}?next={self.url}",
+            fetch_redirect_response=False,
+        )
+
+    def test_opening_the_page_deletes_nothing(self):
+        user = self.log_in()
+        response = self.client.get(self.url)
+        self.assertTemplateUsed(response, 'account/auth_base.html')
+        self.assertContains(response, user.email)
+        self.assertContains(response, 'type="password"')
+        self.assertTrue(self.users.filter(pk=user.pk).exists())
+
+    def test_wrong_password_keeps_account(self):
+        user = self.log_in()
+        response = self.client.post(self.url, {'confirmation': 'wrong'})
+        self.assertContains(response, '密碼不正確')
+        self.assertTrue(self.users.filter(pk=user.pk).exists())
+
+    def test_correct_password_deletes_personal_data_and_logs_out(self):
+        user = self.log_in(role=Profile.Role.STUDENT, class_group=self.class_a)
+        CourseOverride.objects.create(user=user, course=self.other, action='add')
+        response = self.client.post(self.url, {'confirmation': 'right-password'}, follow=True)
+        self.assertContains(response, '帳號已刪除')
+        self.assertTemplateUsed(response, 'account/login.html')
+        self.assertNotIn('_auth_user_id', self.client.session)
+        self.assertFalse(self.users.filter(pk=user.pk).exists())
+        for model in (Profile, CourseOverride, EmailAddress):
+            self.assertFalse(model.objects.exists(), model)
+        self.assertEqual(Course.objects.count(), 2)
+
+    def test_line_account_confirms_with_email(self):
+        user = self.log_in(password=None)
+        SocialAccount.objects.create(user=user, provider='line', uid='U1')
+        self.assertContains(self.client.get(self.url), 'type="email"')
+        response = self.client.post(self.url, {'confirmation': 'someone@example.com'})
+        self.assertContains(response, '信箱不相符')
+        self.assertTrue(self.users.filter(pk=user.pk).exists())
+
+        self.client.post(self.url, {'confirmation': ' Leaver@Example.com '})
+        self.assertFalse(self.users.exists())
+        self.assertFalse(SocialAccount.objects.exists())
+
+    def test_teacher_timetable_is_kept(self):
+        self.log_in(role=Profile.Role.TEACHER, teacher=self.teacher_a)
+        self.client.post(self.url, {'confirmation': 'right-password'})
+        self.assertFalse(self.users.exists())
+        self.assertTrue(Teacher.objects.filter(pk=self.teacher_a.pk).exists())
+
+    def test_only_unapproved_unused_teacher_names_are_removed(self):
+        user = self.log_in()
+        pending = Teacher.objects.create(name='待核准', is_approved=False, created_by=user)
+        approved = Teacher.objects.create(name='已核准', created_by=user)
+        teaching = Teacher.objects.create(name='有課', is_approved=False, created_by=user)
+        Course.objects.create(class_group=self.class_a, name='統計', teacher=teaching)
+        shared = Teacher.objects.create(name='他人使用', is_approved=False, created_by=user)
+        other = self.users.create_user(username='other', email='other@example.com')
+        Profile.objects.create(user=other, role=Profile.Role.TEACHER, teacher=shared)
+        Profile.objects.create(user=user, role=Profile.Role.TEACHER, teacher=pending)
+
+        self.client.post(self.url, {'confirmation': 'right-password'})
+        self.assertFalse(self.users.filter(pk=user.pk).exists())
+        self.assertFalse(Teacher.objects.filter(pk=pending.pk).exists())
+        for teacher in (approved, teaching, shared):
+            self.assertTrue(Teacher.objects.filter(pk=teacher.pk).exists(), teacher)
+
+    def test_staff_cannot_delete_themselves(self):
+        user = self.log_in()
+        user.is_staff = True
+        user.save()
+        self.assertNotContains(self.client.get(self.url), 'name="confirmation"')
+        self.client.post(self.url, {'confirmation': 'right-password'})
+        self.assertTrue(self.users.filter(pk=user.pk).exists())
+
+    def test_password_guessing_is_limited(self):
+        self.log_in()
+        statuses = [
+            self.client.post(self.url, {'confirmation': 'wrong'}).status_code for _ in range(11)
+        ]
+        self.assertEqual(statuses[0], 200)
+        self.assertEqual(statuses[-1], 429)
+
+    def test_same_email_can_register_again(self):
+        user = self.log_in()
+        self.client.post(self.url, {'confirmation': 'right-password'})
+        self.client.post(reverse('account_signup'), {
+            'email': user.email, 'password1': 'a-long-Unusual-pass-42', 'password2': 'a-long-Unusual-pass-42',
+        })
+        self.assertTrue(self.users.filter(email=user.email).exists())

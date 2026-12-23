@@ -1,12 +1,16 @@
 from datetime import datetime, timedelta
 
+from allauth.account.views import ConfirmEmailVerificationCodeView
+from allauth.core import ratelimit
+from django.contrib import messages
+from django.contrib.auth import logout
 from django.contrib.auth.decorators import login_required
 from django.db import IntegrityError, transaction
 from django.http import Http404, JsonResponse
 from django.shortcuts import redirect, render
 from django.utils import timezone
 
-from .forms import OnboardingForm
+from .forms import DeleteAccountForm, OnboardingForm
 from .models import ClassGroup, Course, CourseOverride, Period, Profile, Slot, Teacher, Weekday
 
 FILL_COUNT = 4
@@ -18,6 +22,12 @@ TILE_PADDING = 28
 WEEKDAY_LABELS = dict(Weekday.choices)
 LUNCH_MARKER = (12, 30)
 BREAK_MINUTES = 60
+
+
+class EmailCodeView(ConfirmEmailVerificationCodeView):
+    # allauth 65.21.0 漏寫這個方法，更改信箱時格式不正確會變成 500
+    def _change_form_invalid(self, form):
+        return self.render_to_response(self.get_context_data(form=form))
 
 
 def _minutes_between(earlier, later):
@@ -173,11 +183,9 @@ def _course_override_state(user, profile):
 
 @login_required
 def my_timetable(request):
-    if request.user.is_staff:
-        return redirect('class_index')
     profile = Profile.objects.select_related('class_group', 'teacher').filter(user=request.user).first()
     if profile is None:
-        return redirect('onboarding')
+        return redirect('class_index' if request.user.is_staff else 'onboarding')
     if profile.role == Profile.Role.TEACHER:
         return redirect('teacher_timetable', pk=profile.teacher_id)
 
@@ -313,6 +321,24 @@ def onboarding(request):
         else:
             return redirect('my_timetable')
     return render(request, 'schedule/onboarding.html', {'form': form})
+
+
+@login_required
+def delete_account(request):
+    # 管理員不能刪除自己，避免網站沒有管理員
+    if request.user.is_staff:
+        return render(request, 'account/delete_account.html')
+    form = DeleteAccountForm(request.user, request.POST if request.method == 'POST' else None)
+    if request.method == 'POST':
+        limited = ratelimit.consume_or_429(request, action='reauthenticate', user=request.user)
+        if limited:
+            return limited
+        if form.is_valid():
+            form.save()
+            logout(request)
+            messages.success(request, '帳號已刪除。之後可以用同一個信箱重新註冊。')
+            return redirect('account_login')
+    return render(request, 'account/delete_account.html', {'form': form})
 
 
 def py_han(request):
