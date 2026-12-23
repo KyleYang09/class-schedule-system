@@ -19,13 +19,14 @@
     <h2>沒有收到信？</h2>
     <ul>
       <li>先檢查垃圾郵件匣，信件可能稍有延遲</li>
+      <li>如果信裡說這個信箱已經註冊過，請改用信箱和密碼登入</li>
       <li>重新寄送後，請使用最新一封信裡的驗證碼</li>
       <li>驗證碼輸入錯誤 3 次就會失效，重新登入可再取得一組</li>
     </ul>
   </div>
 
   {% if can_resend %}
-    <form class="auth-resend" method="post" action="{% url 'account_email_verification_sent' %}" data-pending="寄送中…">
+    <form class="auth-resend" method="post" action="{% url 'account_email_verification_sent' %}" data-pending="寄送中…" data-wait="10">
       {% csrf_token %}
       <input type="hidden" name="action" value="resend">
       {{ redirect_field }}

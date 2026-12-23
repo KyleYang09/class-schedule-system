@@ -1,6 +1,8 @@
 import re
 from datetime import time
 from io import StringIO
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -12,6 +14,8 @@ from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from allauth.account.models import EmailAddress
+from allauth.socialaccount.adapter import get_adapter
+from allauth.socialaccount.models import SocialAccount
 from dotenv import dotenv_values
 
 from .models import ClassGroup, Course, Period, Profile, Room, Slot, Teacher
@@ -490,3 +494,96 @@ class EmailCodeVerificationTests(TestCase):
         self.assertRedirects(response, self.verify_url)
         self.assertContains(self.client.get(self.verify_url), self.email)
         self.assertNotRegex(mail.outbox[0].body, r'(?m)^\d{6}$')
+
+    def test_resend_too_soon_shows_styled_page_and_keeps_code(self):
+        self.sign_up()
+        code = self.sent_code()
+        response = self.client.post(self.verify_url, {'action': 'resend'})
+        self.assertContains(response, '操作太頻繁', status_code=429)
+        self.assertTemplateUsed(response, 'schedule/base.html')
+        self.assertContains(response, f'href="{self.verify_url}"', status_code=429)
+
+        response = self.client.post(self.verify_url, {'code': code})
+        self.assertRedirects(response, reverse('onboarding'))
+
+    def test_resend_button_waits_for_rate_limit(self):
+        self.sign_up()
+        self.assertContains(self.client.get(self.verify_url), 'data-wait="10"')
+
+    def test_registered_email_gets_chinese_notice(self):
+        self.sign_up()
+        cache.clear()
+        self.client_class().post(reverse('account_signup'), {
+            'email': self.email, 'password1': self.password, 'password2': self.password,
+        })
+        message = mail.outbox[-1]
+        self.assertEqual(message.subject, '這個信箱已經註冊過課表維護系統')
+        self.assertIn(reverse('account_reset_password'), message.body)
+        self.assertNotIn('You are receiving', message.body)
+
+
+@patch(
+    'allauth.socialaccount.providers.line.views.LineOAuth2Adapter.get_access_token_data',
+    return_value={'access_token': 'token', 'token_type': 'Bearer'},
+)
+@patch('allauth.socialaccount.providers.line.views.LineOAuth2Adapter.complete_login')
+class LineSignupTests(TestCase):
+    email = 'line-user@example.com'
+
+    def setUp(self):
+        cache.clear()
+        self.signup_url = reverse('socialaccount_signup')
+        self.verify_url = reverse('account_email_verification_sent')
+
+    def log_in_with_line(self, complete_login, client=None):
+        """從按下「使用 LINE 登入」走到 LINE 導回網站，只替換掉對 LINE 的連線"""
+        client = client or self.client
+        complete_login.side_effect = lambda request, app, token, **kwargs: (
+            get_adapter().get_provider(request, 'line').sociallogin_from_response(
+                request, {'userId': 'U123', 'displayName': '小明'}
+            )
+        )
+        response = client.post(reverse('line_login') + '?process=login')
+        state = parse_qs(urlsplit(response.url).query)['state'][0]
+        return client.get(reverse('line_callback'), {'code': 'code', 'state': state})
+
+    def sent_code(self):
+        return re.search(r'^\d{6}$', mail.outbox[-1].body, re.MULTILINE).group()
+
+    def test_first_login_asks_for_email_in_site_layout(self, complete_login, _):
+        self.assertRedirects(self.log_in_with_line(complete_login), self.signup_url)
+        page = self.client.get(self.signup_url)
+        self.assertTemplateUsed(page, 'account/auth_base.html')
+        self.assertContains(page, 'LINE')
+        self.assertContains(page, 'name="email"')
+        # 沒有 data-pending 就擋不住連按，第二次送出會變成 429
+        self.assertContains(page, 'data-pending=')
+
+    def test_email_code_completes_line_signup(self, complete_login, _):
+        self.log_in_with_line(complete_login)
+        response = self.client.post(self.signup_url, {'email': self.email})
+        self.assertRedirects(response, self.verify_url)
+        response = self.client.post(self.verify_url, {'code': self.sent_code()})
+        self.assertRedirects(response, reverse('onboarding'))
+        self.assertEqual(SocialAccount.objects.get(uid='U123').user.email, self.email)
+
+    def test_double_submit_shows_styled_page_and_line_login_recovers(self, complete_login, _):
+        other = self.client_class()
+        self.log_in_with_line(complete_login)
+        self.log_in_with_line(complete_login, other)
+        self.client.post(self.signup_url, {'email': self.email})
+        response = other.post(self.signup_url, {'email': self.email})
+        self.assertContains(response, '操作太頻繁', status_code=429)
+        self.assertTemplateUsed(response, 'schedule/base.html')
+        self.assertEqual(len(mail.outbox), 1)
+
+        cache.clear()
+        self.assertRedirects(self.log_in_with_line(complete_login, other), self.verify_url)
+        self.assertEqual(len(mail.outbox), 2)
+        response = other.post(self.verify_url, {'code': self.sent_code()})
+        self.assertRedirects(response, reverse('onboarding'))
+
+    def test_other_line_pages_use_site_layout(self, complete_login, _):
+        for name in ('line_login', 'socialaccount_login_cancelled', 'socialaccount_login_error'):
+            with self.subTest(name):
+                self.assertTemplateUsed(self.client.get(reverse(name)), 'account/auth_base.html')
