@@ -1,0 +1,7 @@
+{% if terms|length > 1 %}
+  <nav class="term-switch" aria-label="選擇學期">
+    {% for item in terms %}
+      <a href="{{ request.path }}{% if item != current_term %}?term={{ item.code }}{% endif %}"{% if item == term %} aria-current="page"{% endif %}>{{ item.code }}{% if item == current_term %}<small>目前</small>{% endif %}</a>
+    {% endfor %}
+  </nav>
+{% endif %}

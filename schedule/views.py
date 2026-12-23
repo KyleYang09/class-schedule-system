@@ -4,13 +4,14 @@ from django.contrib import messages
 from django.contrib.auth import logout
 from django.contrib.auth.decorators import login_required
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.http import Http404, JsonResponse
-from django.shortcuts import redirect, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 
 from .forms import DeleteAccountForm, OnboardingForm
 from .grid import build_grid, period_rows, visible_periods
-from .models import ClassGroup, Course, CourseOverride, Period, Profile, Slot, Teacher, Weekday
+from .models import ClassGroup, Course, CourseOverride, Period, Profile, Slot, Teacher, Term, Weekday
 
 
 class EmailCodeView(ConfirmEmailVerificationCodeView):
@@ -19,13 +20,33 @@ class EmailCodeView(ConfirmEmailVerificationCodeView):
         return self.render_to_response(self.get_context_data(form=form))
 
 
-def _timetable_page(request, pk, queryset, field, kind):
+def selected_term(request):
+    """網址沒有指定學期時用目前學期；還沒有匯入任何課表時為 None。"""
+    code = request.GET.get('term')
+    if code is None:
+        return Term.objects.current()
+    try:
+        return Term.objects.from_code(code)
+    except Term.DoesNotExist:
+        raise Http404 from None
+
+
+def term_context(term):
+    current = Term.objects.current()
+    return {
+        'terms': list(Term.objects.all()),
+        'term': term,
+        'current_term': current,
+        'term_query': '' if term == current else f'?term={term.code}',
+    }
+
+
+def _timetable_page(request, pk, kind, term, listed, reachable, slots):
+    """listed 是清單上的班級或教師；reachable 是可以直接用網址打開的範圍。"""
     local_now = timezone.localtime()
-    items = list(queryset)
+    items = list(listed)
     if pk:
-        current = next((item for item in items if item.pk == pk), None)
-        if current is None:
-            raise Http404
+        current = get_object_or_404(reachable, pk=pk)
     else:
         current = items[0] if items else None
     context = {
@@ -35,26 +56,53 @@ def _timetable_page(request, pk, queryset, field, kind):
         'current': current,
         'today': local_now.isoweekday(),
         'today_date': local_now.date(),
+        **term_context(term),
     }
     if current:
-        slots = list(
-            Slot.objects.filter(**{field: current})
+        found = list(
+            slots(current).filter(course__term=term)
             .select_related('course__class_group', 'room', 'period').prefetch_related('course__teachers')
         )
-        periods = visible_periods(list(Period.objects.all()), slots, Period.Division.DAY)
-        context['grid'] = build_grid(slots, periods, kind, local_now.isoweekday(), local_now.time())
+        now = local_now.time() if term == context['current_term'] else None
+        periods = list(Period.objects.all())
+        grids = []
+        for division, title in Period.Division.choices:
+            lessons = [slot for slot in found if slot.period.division == division]
+            if lessons:
+                shown = visible_periods(periods, lessons, division)
+                grids.append({'title': title, **build_grid(lessons, shown, kind, context['today'], now)})
+        context |= {
+            'grids': grids,
+            'lesson_count': sum(grid['lesson_count'] for grid in grids),
+            'course_count': sum(grid['course_count'] for grid in grids),
+            'has_weekend': any(grid['has_weekend'] for grid in grids),
+            'show_titles': len(grids) > 1 or any(grid['title'] == Period.Division.NIGHT.label for grid in grids),
+        }
     return render(request, 'schedule/timetable.html', context)
 
 
 def class_timetable(request, pk=None):
+    term = selected_term(request)
+    classes = ClassGroup.objects.exclude(kind=ClassGroup.Kind.EXTERNAL)
     return _timetable_page(
-        request, pk, ClassGroup.objects.all(), 'course__class_group', 'class',
+        request, pk, 'class', term,
+        listed=classes.filter(courses__term=term).distinct(),
+        reachable=classes,
+        slots=lambda class_group: Slot.objects.filter(course__class_group=class_group),
     )
 
 
 def teacher_timetable(request, pk=None):
+    term = selected_term(request)
+    approved = Q(is_approved=True)
+    own = Q(profiles__user=request.user) if request.user.is_authenticated else Q(pk__in=[])
     return _timetable_page(
-        request, pk, Teacher.objects.filter(is_approved=True), 'course__teachers', 'teacher',
+        request, pk, 'teacher', term,
+        listed=Teacher.objects.filter(
+            approved, Q(courses__term=term) | Q(created_by__isnull=False)
+        ).distinct(),
+        reachable=Teacher.objects.filter(approved | own).distinct(),
+        slots=lambda teacher: Slot.objects.filter(course__teachers=teacher),
     )
 
 

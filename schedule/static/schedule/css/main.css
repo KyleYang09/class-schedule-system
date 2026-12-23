@@ -371,6 +371,36 @@ a { color: var(--ink); }
 }
 .meta { color: var(--umber); letter-spacing: 0.06em; }
 
+.term-switch {
+  display: inline-flex;
+  margin-top: var(--space-3);
+  border: 2px solid var(--ink);
+  border-radius: var(--radius);
+}
+.term-switch a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  color: var(--ink);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+  text-decoration: none;
+}
+.term-switch a + a { border-left: 2px solid var(--ink); }
+.term-switch a:hover { background: var(--tile-empty); }
+.term-switch a[aria-current] { background: var(--ink); color: var(--page); }
+.term-switch small { font-size: 0.75rem; font-weight: 500; }
+.grid-title {
+  margin-bottom: var(--space-3);
+  font-size: 1.25rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+.board + .grid-title { margin-top: var(--space-6); }
+
 /* Timetable: separate tiles on the page colour */
 .board {
   position: relative;

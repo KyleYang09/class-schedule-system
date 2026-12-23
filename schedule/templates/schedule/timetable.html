@@ -11,7 +11,7 @@
     <ul id="picker-list" class="picker__list">
       {% for item in items %}
         <li>
-          <a href="{% if kind == 'class' %}{% url 'class_timetable' item.pk %}{% else %}{% url 'teacher_timetable' item.pk %}{% endif %}"
+          <a href="{% if kind == 'class' %}{% url 'class_timetable' item.pk %}{% else %}{% url 'teacher_timetable' item.pk %}{% endif %}{{ term_query }}"
              {% if item.pk == current.pk %}aria-current="page"{% endif %}>{{ item.name }}</a>
         </li>
       {% empty %}
@@ -26,27 +26,29 @@
       <header class="content__head">
         <div>
           <h1>{{ current.name }}<span>{% if kind == 'class' %}課表{% else %}授課表{% endif %}</span></h1>
-          {% if grid.lesson_count %}
-            <p class="meta">共 {{ grid.course_count }} 門課、每週 {{ grid.lesson_count }} 節{% if grid.has_weekend %}，含週末加開{% endif %}</p>
+          {% if lesson_count %}
+            <p class="meta">共 {{ course_count }} 門課、每週 {{ lesson_count }} 節{% if has_weekend %}，含週末加開{% endif %}</p>
           {% endif %}
+          {% include 'schedule/_term_switch.html' %}
         </div>
         <time class="stamp" datetime="{{ today_date|date:'Y-m-d' }}">
           <b>{{ today_date|date:'m.d' }}</b>
           <span>{{ today_date|date:'l' }}</span>
         </time>
       </header>
-      {% if grid.lesson_count %}
-        {% include 'schedule/_grid.html' with label=current.name %}
-      {% else %}
+      {% for grid in grids %}
+        {% if show_titles %}<h2 class="grid-title">{{ grid.title }}</h2>{% endif %}
+        {% include 'schedule/_grid.html' with label=current.name|add:' '|add:grid.title %}
+      {% empty %}
         <div class="empty">
           <h2>還沒有安排任何課程</h2>
-          <p>{% if kind == 'class' %}這個班級{% else %}這位教師{% endif %}目前沒有上課時段。{% if user.is_staff %}可以到「資料管理」新增課程與時段。{% endif %}</p>
+          <p>{% if kind == 'class' %}這個班級{% else %}這位教師{% endif %}{% if terms|length > 1 %}在 {{ term.code }} {% else %}目前{% endif %}沒有上課時段。{% if user.is_staff %}可以到「資料管理」新增課程與時段。{% endif %}</p>
         </div>
-      {% endif %}
+      {% endfor %}
     {% else %}
       <div class="empty">
         <h2>還沒有{% if kind == 'class' %}班級{% else %}教師{% endif %}資料</h2>
-        <p>{% if user.is_staff %}請先到「資料管理」建立資料,或在終端機執行 <code>python manage.py seed_demo_data</code> 載入示範資料。{% else %}課表資料還在準備中，請稍後再來查看。{% endif %}</p>
+        <p>{% if user.is_staff %}請先到「資料管理」建立資料,或在終端機執行 <code>python manage.py seed_demo_data</code> 匯入課表。{% else %}課表資料還在準備中，請稍後再來查看。{% endif %}</p>
       </div>
     {% endif %}
   </section>

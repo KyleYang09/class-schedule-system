@@ -443,8 +443,8 @@ class PageTests(ScheduleData):
 
     def test_class_page_summary_counts(self):
         response = self.client.get(reverse('class_timetable', args=[self.class_a.pk]))
-        self.assertEqual(response.context['grid']['lesson_count'], 1)
-        self.assertEqual(response.context['grid']['course_count'], 1)
+        self.assertEqual(response.context['lesson_count'], 1)
+        self.assertEqual(response.context['course_count'], 1)
 
     def test_teacher_page_shows_class_name_as_detail(self):
         response = self.client.get(reverse('teacher_timetable', args=[self.teacher_a.pk]))
