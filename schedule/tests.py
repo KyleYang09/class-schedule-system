@@ -18,8 +18,16 @@ from allauth.socialaccount.adapter import get_adapter
 from allauth.socialaccount.models import SocialAccount
 from dotenv import dotenv_values
 
-from .models import ClassGroup, Course, Period, Profile, Room, Slot, Teacher
+from .models import ClassGroup, Course, CourseOverride, Period, Profile, Room, Slot, Teacher
 from .views import build_grid, fits_vertically, period_rows, text_length
+
+
+def login_staff(client):
+    user = get_user_model().objects.create_user(
+        username='boss', email='boss@example.com', password='unused-password', is_staff=True
+    )
+    client.force_login(user)
+    return user
 
 
 def login_student(client, class_group=None):
@@ -587,3 +595,179 @@ class LineSignupTests(TestCase):
         for name in ('line_login', 'socialaccount_login_cancelled', 'socialaccount_login_error'):
             with self.subTest(name):
                 self.assertTemplateUsed(self.client.get(reverse(name)), 'account/auth_base.html')
+
+
+class AccountMenuTests(ScheduleData):
+    def setUp(self):
+        self.logout_form = f'<form class="account__logout" method="post" action="{reverse("account_logout")}">'
+
+    def test_admin_link_is_only_for_staff(self):
+        url = reverse('class_index')
+        self.assertNotContains(self.client.get(url), '資料管理')
+        login_student(self.client, self.class_a)
+        self.assertNotContains(self.client.get(url), '資料管理')
+        login_staff(self.client)
+        self.assertContains(self.client.get(url), f'href="{reverse("admin:index")}"')
+
+    def test_staff_opens_admin_without_second_login(self):
+        user = login_staff(self.client)
+        user.is_superuser = True
+        user.save()
+        self.assertEqual(self.client.get(reverse('admin:index')).status_code, 200)
+
+    def test_visitor_sees_login_link_instead_of_logout(self):
+        response = self.client.get(reverse('class_index'))
+        self.assertContains(response, f'href="{reverse("account_login")}"')
+        self.assertNotContains(response, self.logout_form)
+
+    def test_user_sees_email_logout_and_delete(self):
+        user = login_student(self.client, self.class_a)
+        response = self.client.get('/')
+        self.assertContains(response, user.email)
+        self.assertContains(response, self.logout_form)
+        self.assertContains(response, f'href="{reverse("delete_account")}"')
+        self.assertNotContains(response, f'href="{reverse("account_login")}"')
+
+    def test_staff_menu_has_logout_but_no_delete(self):
+        login_staff(self.client)
+        response = self.client.get(reverse('class_index'))
+        self.assertContains(response, self.logout_form)
+        self.assertNotContains(response, reverse('delete_account'))
+
+    def test_logout_ends_session(self):
+        login_student(self.client, self.class_a)
+        response = self.client.post(reverse('account_logout'), follow=True)
+        self.assertNotIn('_auth_user_id', self.client.session)
+        self.assertTemplateUsed(response, 'account/login.html')
+
+    def test_logout_page_uses_site_layout(self):
+        login_student(self.client, self.class_a)
+        response = self.client.get(reverse('account_logout'))
+        self.assertTemplateUsed(response, 'account/auth_base.html')
+
+    def test_onboarding_page_offers_logout_and_delete(self):
+        user = get_user_model().objects.create_user(username='new', email='new@example.com')
+        self.client.force_login(user)
+        page = self.client.get(reverse('onboarding')).content.decode()
+        board = page[page.index('<main'):]
+        self.assertIn(self.logout_form, board)
+        self.assertIn(reverse('delete_account'), board)
+        # onboarding.js 取頁面上第一個 data-pending 表單，必須是身分表單
+        first = page.index('data-pending')
+        self.assertIn(reverse('onboarding'), page[page.rindex('<form', 0, first):first])
+
+    def test_staff_with_profile_sees_own_timetable(self):
+        user = login_student(self.client, self.class_a)
+        user.is_staff = True
+        user.save()
+        self.assertTemplateUsed(self.client.get('/'), 'schedule/my_timetable.html')
+
+    def test_staff_without_profile_goes_to_class_timetable(self):
+        login_staff(self.client)
+        self.assertRedirects(self.client.get('/'), reverse('class_index'))
+
+
+class DeleteAccountTests(ScheduleData):
+    def setUp(self):
+        cache.clear()
+        self.url = reverse('delete_account')
+        self.users = get_user_model().objects
+
+    def log_in(self, password='right-password', **profile):
+        user = self.users.create_user(username='leaver', email='leaver@example.com', password=password)
+        EmailAddress.objects.create(user=user, email=user.email, verified=True, primary=True)
+        if profile:
+            Profile.objects.create(user=user, **profile)
+        self.client.force_login(user)
+        return user
+
+    def test_requires_login(self):
+        self.assertRedirects(
+            self.client.get(self.url), f"{reverse('account_login')}?next={self.url}",
+            fetch_redirect_response=False,
+        )
+
+    def test_opening_the_page_deletes_nothing(self):
+        user = self.log_in()
+        response = self.client.get(self.url)
+        self.assertTemplateUsed(response, 'account/auth_base.html')
+        self.assertContains(response, user.email)
+        self.assertContains(response, 'type="password"')
+        self.assertTrue(self.users.filter(pk=user.pk).exists())
+
+    def test_wrong_password_keeps_account(self):
+        user = self.log_in()
+        response = self.client.post(self.url, {'confirmation': 'wrong'})
+        self.assertContains(response, '密碼不正確')
+        self.assertTrue(self.users.filter(pk=user.pk).exists())
+
+    def test_correct_password_deletes_personal_data_and_logs_out(self):
+        user = self.log_in(role=Profile.Role.STUDENT, class_group=self.class_a)
+        CourseOverride.objects.create(user=user, course=self.other, action='add')
+        response = self.client.post(self.url, {'confirmation': 'right-password'}, follow=True)
+        self.assertContains(response, '帳號已刪除')
+        self.assertTemplateUsed(response, 'account/login.html')
+        self.assertNotIn('_auth_user_id', self.client.session)
+        self.assertFalse(self.users.filter(pk=user.pk).exists())
+        for model in (Profile, CourseOverride, EmailAddress):
+            self.assertFalse(model.objects.exists(), model)
+        self.assertEqual(Course.objects.count(), 2)
+
+    def test_line_account_confirms_with_email(self):
+        user = self.log_in(password=None)
+        SocialAccount.objects.create(user=user, provider='line', uid='U1')
+        self.assertContains(self.client.get(self.url), 'type="email"')
+        response = self.client.post(self.url, {'confirmation': 'someone@example.com'})
+        self.assertContains(response, '信箱不相符')
+        self.assertTrue(self.users.filter(pk=user.pk).exists())
+
+        self.client.post(self.url, {'confirmation': ' Leaver@Example.com '})
+        self.assertFalse(self.users.exists())
+        self.assertFalse(SocialAccount.objects.exists())
+
+    def test_teacher_timetable_is_kept(self):
+        self.log_in(role=Profile.Role.TEACHER, teacher=self.teacher_a)
+        self.client.post(self.url, {'confirmation': 'right-password'})
+        self.assertFalse(self.users.exists())
+        self.assertTrue(Teacher.objects.filter(pk=self.teacher_a.pk).exists())
+
+    def test_only_unapproved_unused_teacher_names_are_removed(self):
+        user = self.log_in()
+        pending = Teacher.objects.create(name='待核准', is_approved=False, created_by=user)
+        approved = Teacher.objects.create(name='已核准', created_by=user)
+        teaching = Teacher.objects.create(name='有課', is_approved=False, created_by=user)
+        Course.objects.create(class_group=self.class_a, name='統計', teacher=teaching)
+        shared = Teacher.objects.create(name='他人使用', is_approved=False, created_by=user)
+        other = self.users.create_user(username='other', email='other@example.com')
+        Profile.objects.create(user=other, role=Profile.Role.TEACHER, teacher=shared)
+        Profile.objects.create(user=user, role=Profile.Role.TEACHER, teacher=pending)
+
+        self.client.post(self.url, {'confirmation': 'right-password'})
+        self.assertFalse(self.users.filter(pk=user.pk).exists())
+        self.assertFalse(Teacher.objects.filter(pk=pending.pk).exists())
+        for teacher in (approved, teaching, shared):
+            self.assertTrue(Teacher.objects.filter(pk=teacher.pk).exists(), teacher)
+
+    def test_staff_cannot_delete_themselves(self):
+        user = self.log_in()
+        user.is_staff = True
+        user.save()
+        self.assertNotContains(self.client.get(self.url), 'name="confirmation"')
+        self.client.post(self.url, {'confirmation': 'right-password'})
+        self.assertTrue(self.users.filter(pk=user.pk).exists())
+
+    def test_password_guessing_is_limited(self):
+        self.log_in()
+        statuses = [
+            self.client.post(self.url, {'confirmation': 'wrong'}).status_code for _ in range(11)
+        ]
+        self.assertEqual(statuses[0], 200)
+        self.assertEqual(statuses[-1], 429)
+
+    def test_same_email_can_register_again(self):
+        user = self.log_in()
+        self.client.post(self.url, {'confirmation': 'right-password'})
+        self.client.post(reverse('account_signup'), {
+            'email': user.email, 'password1': 'a-long-Unusual-pass-42', 'password2': 'a-long-Unusual-pass-42',
+        })
+        self.assertTrue(self.users.filter(email=user.email).exists())

@@ -59,6 +59,14 @@
   </form>
 {% endblock %}
 
+{% block auth_foot %}
+  <div class="auth__foot auth__foot--account">
+    <span>{{ user.email|default:user.username }}</span>
+    {% include 'schedule/_logout_form.html' with button_class='link-button' %}
+    <a href="{% url 'delete_account' %}">刪除帳號</a>
+  </div>
+{% endblock %}
+
 {% block scripts %}
   {{ block.super }}
   <script src="{% asset 'schedule/js/onboarding.js' %}"></script>

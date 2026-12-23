@@ -1,0 +1,4 @@
+<form class="account__logout" method="post" action="{% url 'account_logout' %}">
+  {% csrf_token %}
+  <button type="submit" class="{{ button_class|default:'account__item' }}">登出</button>
+</form>

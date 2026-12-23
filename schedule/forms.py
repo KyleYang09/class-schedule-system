@@ -22,6 +22,45 @@ class EmailCodeForm(ConfirmEmailVerificationCodeForm):
         })
 
 
+class DeleteAccountForm(forms.Form):
+    """有密碼的帳號輸入密碼；只用 LINE 登入的帳號沒有密碼，改輸入自己的信箱。"""
+
+    def __init__(self, user, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.user = user
+        if user.has_usable_password():
+            self.fields['confirmation'] = forms.CharField(
+                label='輸入密碼以確認', strip=False,
+                widget=forms.PasswordInput(attrs={'autocomplete': 'current-password'}),
+                error_messages={'required': '請輸入密碼'},
+            )
+        else:
+            self.fields['confirmation'] = forms.CharField(
+                label='輸入你的信箱以確認',
+                widget=forms.EmailInput(attrs={'autocomplete': 'off'}),
+                error_messages={'required': '請輸入你的信箱'},
+            )
+
+    def clean_confirmation(self):
+        value = self.cleaned_data['confirmation']
+        if self.user.has_usable_password():
+            if not self.user.check_password(value):
+                raise forms.ValidationError('密碼不正確')
+        elif value.lower() != self.user.email.lower():
+            raise forms.ValidationError('信箱不相符，請輸入上面顯示的信箱')
+        return value
+
+    def save(self):
+        with transaction.atomic():
+            # 自己新增、還沒核准也沒有課的教師姓名只跟這個帳號有關，一起刪除
+            unused = list(
+                self.user.created_teachers.filter(is_approved=False, courses__isnull=True)
+                .values_list('pk', flat=True)
+            )
+            self.user.delete()
+            Teacher.objects.filter(pk__in=unused, profiles__isnull=True).delete()
+
+
 class OnboardingForm(forms.Form):
     role = forms.ChoiceField(
         label='身分',
