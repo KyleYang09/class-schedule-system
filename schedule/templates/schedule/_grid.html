@@ -23,17 +23,21 @@
           {% endif %}
           <tr>
             <th scope="row" class="tile grid__period{% if row.is_now %} is-now{% endif %}">
-              <b>{{ row.period.code }}</b>
-              <small>{{ row.period.start_time|time:"H:i" }}<br>{{ row.period.end_time|time:"H:i" }}</small>
+              <b>{{ row.period.number }}</b>
+              {% if row.period.start_time %}<small>{{ row.period.start_time|time:"H:i" }}<br>{{ row.period.end_time|time:"H:i" }}</small>{% endif %}
               {% if row.is_now %}<em>現在</em>{% endif %}
             </th>
             {% for cell in row.cells %}
               {% if cell.skip %}{% elif cell.empty %}<td class="tile tile--empty{% if cell.weekend %} tile--weekend{% endif %}{% if cell.today %} tile--today{% endif %}"></td>{% else %}
                 <td class="tile fill-{{ cell.fill }}{% if cell.vertical %} is-vertical{% endif %}"{% if cell.rowspan > 1 %} rowspan="{{ cell.rowspan }}"{% endif %}>
                   <div class="tile__body">
-                    <strong>{{ cell.name }}</strong>
-                    {% for text in cell.details %}<span>{{ text }}</span>{% endfor %}
-                    <span>{{ cell.room }}</span>
+                    {% for entry in cell.entries %}
+                      <div class="tile__entry">
+                        <strong>{{ entry.name }}</strong>
+                        {% for line in entry.lines %}<span>{{ line }}</span>{% endfor %}
+                        {% if entry.room %}<span>{{ entry.room }}</span>{% endif %}
+                      </div>
+                    {% endfor %}
                   </div>
                 </td>
               {% endif %}
@@ -48,14 +52,18 @@
       <details class="agenda__day{% if day.number == today %} is-today{% endif %}"{% if day.number == today %} open{% endif %}>
         <summary>{{ day.label }}<span>{% if day.number == today %}今天・{% endif %}{{ day.lesson_count }} 節</span></summary>
         <div class="agenda__content">
-          {% if day.has_lessons %}
+          {% if day.lesson_count %}
             <ol>
               {% for row in grid.rows %}
                 {% for cell in row.cells %}
-                  {% if forloop.counter == day.number and cell.name %}
+                  {% if forloop.counter == day.number and cell.entries %}
                     <li class="agenda__lesson">
-                      <span class="agenda__time">第{{ row.period.code }}節<small>{{ row.period.start_time|time:'H:i' }}–{{ row.period.end_time|time:'H:i' }}</small></span>
-                      <span class="agenda__course"><strong>{{ cell.name }}</strong>{% for text in cell.details %}<small>{{ text }}</small>{% endfor %}<small>{{ cell.room }}</small></span>
+                      <span class="agenda__time">第{{ row.period.number }}節{% if row.period.start_time %}<small>{{ row.period.start_time|time:'H:i' }}–{{ row.period.end_time|time:'H:i' }}</small>{% endif %}</span>
+                      <div class="agenda__entries">
+                        {% for entry in cell.entries %}
+                          <span class="agenda__course"><strong>{{ entry.name }}</strong>{% for line in entry.lines %}<small>{{ line }}</small>{% endfor %}{% if entry.room %}<small>{{ entry.room }}</small>{% endif %}</span>
+                        {% endfor %}
+                      </div>
                     </li>
                   {% endif %}
                 {% endfor %}

@@ -7,6 +7,7 @@
   const SMALL_CHAR_HEIGHT = 16;
   const FULL = { tileHeight: 100, compact: false };
   const COMPACT = { tileHeight: 64, compact: true };
+  const DAY_PERIODS = 9;
 
   const data = JSON.parse(document.getElementById('timetable-data').textContent);
   const courseById = new Map(data.courses.map((course) => [course.id, course]));
@@ -17,6 +18,7 @@
   const $ = (id) => document.getElementById(id);
   const main = {
     summary: $('my-summary'),
+    missing: $('my-missing'),
     conflicts: $('my-conflicts'),
     saveMessage: $('my-save-message'),
     empty: $('my-empty'),
@@ -53,6 +55,7 @@
   const legacySelected = load();
   let selected = new Set([...serverSelected, ...legacySelected]);
   let draft = new Set();
+  let missingGroups = data.missingGroups;
   let activeTab = 'pick';
   let saving = false;
   const courseRefs = new Map();
@@ -78,7 +81,7 @@
     return course.slots
       .slice()
       .sort((a, b) => a.day - b.day || periodOrder.get(a.period) - periodOrder.get(b.period))
-      .map((slot) => `${dayLabel.get(slot.day)} 第${periodById.get(slot.period).code}節`)
+      .map((slot) => `${dayLabel.get(slot.day)} 第${periodById.get(slot.period).number}節`)
       .join('、') || '未排時段';
   }
 
@@ -100,8 +103,17 @@
       .filter(([, entries]) => entries.length > 1)
       .map(([key, entries]) => {
         const [day, period] = key.split('-').map(Number);
-        return `${dayLabel.get(day)} 第${periodById.get(period).code}節:${entries.map((entry) => entry.course.name).join('、')}`;
+        return `${dayLabel.get(day)} 第${periodById.get(period).number}節:${entries.map((entry) => entry.course.name).join('、')}`;
       });
+  }
+
+  /* 固定顯示第 1–9 節，更晚的節次有課才顯示 */
+  function visiblePeriods(cells) {
+    const last = Array.from(cells.keys()).reduce(
+      (max, key) => Math.max(max, periodById.get(Number(key.split('-')[1])).number),
+      DAY_PERIODS,
+    );
+    return data.periods.filter((period) => period.number <= last);
   }
 
   function textLength(text, unit) {
@@ -115,6 +127,7 @@
   }
 
   function renderGrid(host, cells, options) {
+    const periods = visiblePeriods(cells);
     const now = new Date();
     const today = now.getDay() === 0 ? 7 : now.getDay();
     const clock = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -145,9 +158,9 @@
 
     const body = el('tbody');
     const skipped = new Set();
-    const entriesAt = (day, index) => (data.periods[index] ? cells.get(`${day}-${data.periods[index].id}`) || [] : []);
+    const entriesAt = (day, index) => (periods[index] ? cells.get(`${day}-${periods[index].id}`) || [] : []);
 
-    data.periods.forEach((period, index) => {
+    periods.forEach((period, index) => {
       if (period.breakLabel) {
         const gap = el('tr', 'grid__break');
         gap.append(Object.assign(el('th', '', period.breakLabel), { scope: 'row' }));
@@ -158,11 +171,14 @@
         body.append(gap);
       }
       const row = el('tr');
-      const isNow = period.start <= clock && clock <= period.end;
+      const isNow = data.isCurrentTerm && period.start && period.start <= clock && clock <= period.end;
       const header = Object.assign(el('th', `tile grid__period${isNow ? ' is-now' : ''}`), { scope: 'row' });
-      const time = el('small');
-      time.append(period.start, document.createElement('br'), period.end);
-      header.append(el('b', '', period.code), time);
+      header.append(el('b', '', period.number));
+      if (period.start) {
+        const time = el('small');
+        time.append(period.start, document.createElement('br'), period.end);
+        header.append(time);
+      }
       if (isNow) header.append(el('em', '', '現在'));
       row.append(header);
 
@@ -178,7 +194,7 @@
           const { course, slot } = entries[0];
           let span = 1;
           while (
-            !data.periods[index + span]?.breakLabel &&
+            !periods[index + span]?.breakLabel &&
             entriesAt(day.number, index + span).length === 1 &&
             entriesAt(day.number, index + span)[0].course.id === course.id &&
             entriesAt(day.number, index + span)[0].slot.room === slot.room
@@ -213,7 +229,7 @@
       const section = el('details', `agenda__day${day.number === today ? ' is-today' : ''}`);
       if (day.number === today) section.open = true;
       const heading = el('summary', '', day.label);
-      const lessonCount = data.periods.reduce(
+      const lessonCount = periods.reduce(
         (count, period) => count + (cells.get(`${day.number}-${period.id}`) || []).length,
         0,
       );
@@ -221,13 +237,14 @@
       section.append(heading);
       const content = el('div', 'agenda__content');
       const list = el('ol');
-      data.periods.forEach((period) => {
+      periods.forEach((period) => {
         const entries = cells.get(`${day.number}-${period.id}`) || [];
         if (!entries.length) return;
         entries.forEach(({ course, slot }) => {
           const item = el('li', `agenda__lesson${entries.length > 1 ? ' is-conflict' : ''}`);
           const time = el('span', 'agenda__time');
-          time.append(`第${period.code}節`, el('small', '', `${period.start}–${period.end}`));
+          time.append(`第${period.number}節`);
+          if (period.start) time.append(el('small', '', `${period.start}–${period.end}`));
           const info = el('span', 'agenda__course');
           info.append(el('strong', '', course.name));
           if (!options.compact) info.append(el('small', '', `${course.className}・${course.teacher}`));
@@ -256,6 +273,8 @@
     main.summary.textContent = hasSelection ? `已加入 ${selected.size} 門課` : '';
     main.empty.hidden = hasSelection;
     main.grid.hidden = !hasSelection;
+    main.missing.hidden = missingGroups.length === 0;
+    main.missing.textContent = `還有 ${missingGroups.length} 門分組必修沒有選：${missingGroups.join('、')}。請按「編輯課表」選自己的組別。`;
     main.conflicts.hidden = clashes.length === 0;
     if (clashes.length) main.conflicts.textContent = `目前有 ${clashes.length} 個時段衝突：${clashes.join('；')}。請編輯課表調整後再儲存。`;
 
@@ -296,6 +315,11 @@
     });
     return (course) =>
       !draft.has(course.id) && course.slots.some((slot) => taken.has(`${slot.day}-${slot.period}`));
+  }
+
+  /* 自己班上要選一組的必修 */
+  function isOwnSection(course) {
+    return course.isRequired && course.choiceGroup !== '' && course.classId === data.defaultClassId;
   }
 
   function toggleDraft(id, on) {
@@ -342,6 +366,8 @@
         icon.setAttribute('aria-hidden', 'true');
         badge.append(icon, el('span', '', '必修・不可退選'));
         text.append(badge);
+      } else if (isOwnSection(course)) {
+        text.append(el('small', 'course-option__locked', '必修分組，請選一組'));
       }
       text.append(clash);
       label.append(box, text);
@@ -443,7 +469,8 @@
     editor.courseSearch.value = '';
     showError('');
     const lastId = Array.from(draft).pop();
-    editor.classSelect.value = lastId ? courseById.get(lastId).classId : data.defaultClassId || data.classes[0]?.id;
+    const lastClassId = lastId && !missingGroups.length ? courseById.get(lastId).classId : null;
+    editor.classSelect.value = lastClassId || data.defaultClassId || data.classes[0]?.id;
     setTab('pick');
     renderEditor();
     editor.dialog.showModal();
@@ -493,6 +520,7 @@
       serverSelected.clear();
       result.selectedIds.forEach((id) => serverSelected.add(id));
       selected = new Set(serverSelected);
+      missingGroups = result.missingGroups;
       legacySelected.clear();
       try { localStorage.removeItem(STORAGE_KEY); } catch (error) {}
       renderMain();

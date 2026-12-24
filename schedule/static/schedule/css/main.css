@@ -371,6 +371,36 @@ a { color: var(--ink); }
 }
 .meta { color: var(--umber); letter-spacing: 0.06em; }
 
+.term-switch {
+  display: inline-flex;
+  margin-top: var(--space-3);
+  border: 2px solid var(--ink);
+  border-radius: var(--radius);
+}
+.term-switch a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  color: var(--ink);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+  text-decoration: none;
+}
+.term-switch a + a { border-left: 2px solid var(--ink); }
+.term-switch a:hover { background: var(--tile-empty); }
+.term-switch a[aria-current] { background: var(--ink); color: var(--page); }
+.term-switch small { font-size: 0.75rem; font-weight: 500; }
+.grid-title {
+  margin-bottom: var(--space-3);
+  font-size: 1.25rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+.board + .grid-title { margin-top: var(--space-6); }
+
 /* Timetable: separate tiles on the page colour */
 .board {
   position: relative;
@@ -497,17 +527,22 @@ a { color: var(--ink); }
 }
 
 .tile { position: relative; }
-.tile__body {
-  position: absolute;
-  inset: 0;
+.tile__body,
+.tile__entry {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   gap: 2px;
-  padding: var(--space-2) 6px;
 }
-.tile__body > * { flex: none; max-width: 100%; }
+.tile__body { padding: var(--space-2) 6px; }
+.tile__body > *,
+.tile__entry > * { flex: none; max-width: 100%; }
+.tile__entry + .tile__entry {
+  width: 100%;
+  margin-top: var(--space-1);
+  padding-top: var(--space-2);
+  border-top: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+}
 .tile strong {
   font-size: 1rem;
   font-weight: 800;
@@ -536,11 +571,9 @@ a { color: var(--ink); }
 .fill-2 span { color: var(--ink); }
 .fill-3 span { color: var(--umber); }
 
-.is-vertical .tile__body {
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-2);
-}
+.is-vertical .tile__body,
+.is-vertical .tile__entry { gap: var(--space-2); }
+.is-vertical .tile__body { padding: var(--space-3) var(--space-2); }
 .is-vertical strong {
   writing-mode: horizontal-tb;
   font-size: 1rem;
@@ -919,7 +952,9 @@ body:has(dialog[open]) .fab { visibility: hidden; }
   .agenda__time { font-weight: 800; font-variant-numeric: tabular-nums; }
   .agenda__time small,
   .agenda__course small { color: var(--umber); font-size: 0.8125rem; }
-  .agenda__course { min-width: 0; }
+  .agenda__course,
+  .agenda__entries { min-width: 0; }
+  .agenda__entries { display: grid; gap: var(--space-2); }
   .agenda__course strong { line-height: 1.4; overflow-wrap: anywhere; }
   .agenda__conflict { align-self: start; color: var(--danger-ink); font-size: 0.75rem; font-weight: 900; }
   .agenda__empty { color: var(--umber); font-size: 0.875rem; }
