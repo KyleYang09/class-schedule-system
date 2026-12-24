@@ -1,5 +1,13 @@
-from allauth.account.forms import ConfirmEmailVerificationCodeForm
+from allauth.account import forms as account_forms
+from allauth.account.internal.flows.email_verification import consume_email_verification_rate_limit
+from allauth.account.internal.flows.email_verification_by_code import (
+    EMAIL_VERIFICATION_CODE_SESSION_KEY,
+)
+from allauth.account.internal.flows.manage_email import email_already_exists
+from allauth.core import context
+from allauth.socialaccount.forms import SignupForm as SocialSignupForm
 from django import forms
+from django.contrib.auth.hashers import make_password
 from django.db import transaction
 
 from .models import ClassGroup, Profile, Teacher
@@ -8,7 +16,50 @@ NONE = 'none'
 NEW = 'new'
 
 
-class EmailCodeForm(ConfirmEmailVerificationCodeForm):
+def _keep_signup(request, data):
+    """
+    信箱已經註冊過時不會建立帳號，只寄信通知。把註冊資料跟等待中的驗證存在一起，
+    使用者在驗證碼頁改成別的信箱時才能接著註冊；驗證結束或取消時會一起清除。
+    """
+    state = request.session.get(EMAIL_VERIFICATION_CODE_SESSION_KEY)
+    if state:
+        state['signup'] = data
+        request.session.modified = True
+
+
+class EmailSignupForm(account_forms.SignupForm):
+    def try_save(self, request):
+        user, response = super().try_save(request)
+        if self.account_already_exists:
+            _keep_signup(request, {'password': make_password(self.cleaned_data['password1'])})
+        return user, response
+
+
+class LineSignupForm(SocialSignupForm):
+    def try_save(self, request):
+        user, response = super().try_save(request)
+        if self.account_already_exists:
+            _keep_signup(request, {'sociallogin': self.sociallogin.serialize()})
+        return user, response
+
+
+class ChangeEmailForm(account_forms.ChangeEmailForm):
+    def __init__(self, *args, user=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.user = user
+
+    def clean_email(self):
+        email = self.cleaned_data['email']
+        if self.email and email.lower() == self.email.lower():
+            raise forms.ValidationError('這就是目前的信箱，請輸入另一個信箱')
+        if not consume_email_verification_rate_limit(context.request, email, dry_run=True):
+            raise forms.ValidationError('剛才已經寄信到這個信箱，請等 10 秒再試')
+        # allauth 沒有傳入 user，會把自己先前填過的信箱也當成「已經註冊過」
+        email, self.account_already_exists = email_already_exists(email, user=self.user)
+        return email
+
+
+class EmailCodeForm(account_forms.ConfirmEmailVerificationCodeForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         code = self.fields['code']

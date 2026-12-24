@@ -175,8 +175,13 @@ ACCOUNT_EMAIL_VERIFICATION_BY_CODE_FORMAT = {'numeric': True, 'length': 6, 'dash
 ACCOUNT_EMAIL_VERIFICATION_BY_CODE_MAX_ATTEMPTS = 3
 ACCOUNT_EMAIL_VERIFICATION_BY_CODE_TIMEOUT = 15 * 60
 ACCOUNT_EMAIL_VERIFICATION_SUPPORTS_RESEND = 2
-ACCOUNT_EMAIL_VERIFICATION_SUPPORTS_CHANGE = 2
-ACCOUNT_FORMS = {'confirm_email_verification_code': 'schedule.forms.EmailCodeForm'}
+ACCOUNT_EMAIL_VERIFICATION_SUPPORTS_CHANGE = 5
+ACCOUNT_FORMS = {
+    'signup': 'schedule.forms.EmailSignupForm',
+    'change_email': 'schedule.forms.ChangeEmailForm',
+    'confirm_email_verification_code': 'schedule.forms.EmailCodeForm',
+}
+SOCIALACCOUNT_FORMS = {'signup': 'schedule.forms.LineSignupForm'}
 # 各信件主旨已包含系統名稱，不再加上「[網站名稱]」
 ACCOUNT_EMAIL_SUBJECT_PREFIX = ''
 # 同一間教室的人共用一個 IP，所以 IP 的上限要容得下整班；猜密碼由每個信箱的上限（key）擋下

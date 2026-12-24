@@ -14,6 +14,7 @@ from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.html import strip_tags
 from allauth.account.models import EmailAddress
 from allauth.socialaccount.adapter import get_adapter
@@ -399,6 +400,7 @@ class EnvExampleTests(SimpleTestCase):
         self.assertEqual(values.get('EMAIL_PORT'), '587')
 
 
+@override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
 class EmailCodeVerificationTests(TestCase):
     email = 'newcomer@example.com'
     password = 'a-long-Unusual-pass-42'
@@ -578,6 +580,125 @@ class EmailCodeVerificationTests(TestCase):
         response = self.client.post(self.verify_url, {'code': self.sent_code()})
         self.assertRedirects(response, reverse('onboarding'))
 
+    def register(self, email):
+        user = get_user_model().objects.create_user(username=email, email=email, password='other-Pass-77')
+        EmailAddress.objects.create(user=user, email=email, verified=True, primary=True)
+        return user
+
+    def test_registered_email_can_be_changed(self):
+        # 這個信箱已經有帳號，所以沒有等待驗證的使用者，但仍要能換成別的信箱繼續註冊
+        taken = self.register('taken@example.com')
+        self.sign_up(taken.email)
+        self.assertContains(self.client.get(self.verify_url), 'value="change"')
+        self.assertRedirects(self.change_email(self.email), self.verify_url)
+        self.assertEqual(mail.outbox[-1].to, [self.email])
+
+        response = self.client.post(self.verify_url, {'code': self.sent_code()})
+        self.assertRedirects(response, reverse('onboarding'))
+        user = get_user_model().objects.get(email=self.email)
+        self.assertTrue(user.check_password(self.password))
+        self.assertTrue(self.is_verified())
+        taken.refresh_from_db()
+        self.assertEqual(taken.email, 'taken@example.com')
+        self.assertTrue(taken.check_password('other-Pass-77'))
+
+    def test_registered_email_can_be_changed_more_than_once(self):
+        self.register('taken@example.com')
+        self.register('taken2@example.com')
+        self.sign_up('taken@example.com')
+        self.change_email('taken2@example.com')
+        self.assertEqual(mail.outbox[-1].subject, '這個信箱已經註冊過課表維護系統')
+        self.change_email('typo@example.com')
+        self.change_email(self.email)
+        response = self.client.post(self.verify_url, {'code': self.sent_code()})
+        self.assertRedirects(response, reverse('onboarding'))
+        self.assertEqual(get_user_model().objects.count(), 3)
+
+    def test_code_page_does_not_reveal_registered_email(self):
+        self.register('taken@example.com')
+        pages = []
+        for email in ('fresh@example.com', 'taken@example.com'):
+            client = self.client_class()
+            client.post(reverse('account_signup'), {
+                'email': email, 'password1': self.password, 'password2': self.password,
+            })
+            html = client.get(self.verify_url).content.decode().replace(email, 'EMAIL')
+            pages.append(re.sub(r'name="csrfmiddlewaretoken" value="[^"]+"', '', html))
+        self.assertHTMLEqual(*pages)
+
+    def test_retyping_the_current_email_keeps_the_code(self):
+        self.sign_up()
+        code = self.sent_code()
+        cache.clear()
+        response = self.change_email(self.email.upper())
+        self.assertContains(response, '這就是目前的信箱')
+        self.assertEqual(len(mail.outbox), 1)
+        response = self.client.post(self.verify_url, {'code': code})
+        self.assertRedirects(response, reverse('onboarding'))
+
+    def test_can_change_back_to_own_first_email(self):
+        self.register('taken@example.com')
+        self.sign_up()
+        self.change_email('taken@example.com')
+        cache.clear()
+        self.change_email(self.email)
+        response = self.client.post(self.verify_url, {'code': self.sent_code()})
+        self.assertRedirects(response, reverse('onboarding'))
+        self.assertTrue(self.is_verified())
+
+    def test_changing_back_too_soon_is_explained_in_the_form(self):
+        self.sign_up('first@example.com')
+        self.change_email(self.email)
+        code = self.sent_code()
+        response = self.change_email('first@example.com')
+        self.assertContains(response, '請等 10 秒再試')
+        self.assertContains(response, '<details class="auth-change" open>')
+        response = self.client.post(self.verify_url, {'code': code})
+        self.assertRedirects(response, reverse('onboarding'))
+
+    def test_change_limit_is_explained(self):
+        self.register('taken@example.com')
+        for first in ('fresh@example.com', 'taken@example.com'):
+            with self.subTest(first):
+                self.client = self.client_class()
+                self.sign_up(first)
+                for number in range(settings.ACCOUNT_EMAIL_VERIFICATION_SUPPORTS_CHANGE):
+                    self.assertContains(self.client.get(self.verify_url), 'value="change"')
+                    self.change_email(f'{number}-{first}')
+                page = self.client.get(self.verify_url)
+                self.assertNotContains(page, 'value="change"')
+                self.assertContains(page, '更改信箱的次數已用完')
+
+    def test_unverified_user_who_logged_in_before_can_change_email(self):
+        user = get_user_model().objects.create_user(
+            username='old', email='typo@example.com', password=self.password, last_login=timezone.now(),
+        )
+        self.client.post(reverse('account_login'), {'login': user.email, 'password': self.password})
+        self.assertRedirects(self.change_email(self.email), self.verify_url)
+        response = self.client.post(self.verify_url, {'code': self.sent_code()})
+        self.assertRedirects(response, reverse('onboarding'))
+        user.refresh_from_db()
+        self.assertEqual(user.email, self.email)
+
+    def test_account_with_a_verified_email_is_not_changed_here(self):
+        user = self.register(self.email)
+        user.set_password(self.password)
+        user.save()
+        EmailAddress.objects.create(user=user, email='second@example.com')
+        self.client.post(reverse('account_login'), {'login': 'second@example.com', 'password': self.password})
+        self.assertNotContains(self.client.get(self.verify_url), 'value="change"')
+        self.change_email('third@example.com')
+        user.refresh_from_db()
+        self.assertEqual(user.email, self.email)
+
+    def test_pending_verification_from_before_the_update_can_start_over(self):
+        self.register('taken@example.com')
+        self.sign_up('taken@example.com')
+        session = self.client.session
+        session['account_email_verification_code'].pop('signup', None)
+        session.save()
+        self.assertRedirects(self.change_email(self.email), reverse('account_signup'))
+
     def leave_code_page(self):
         page = self.client.get(self.verify_url)
         self.assertNotContains(page, f'href="{reverse("account_signup")}"')
@@ -601,13 +722,13 @@ class EmailCodeVerificationTests(TestCase):
 
     def test_change_limit_resets_after_logging_in_again(self):
         self.sign_up()
-        for number in range(2):
+        for number in range(settings.ACCOUNT_EMAIL_VERIFICATION_SUPPORTS_CHANGE):
             self.change_email(f'try{number}@example.com')
         self.assertNotContains(self.client.get(self.verify_url), 'value="change"')
         self.leave_code_page()
         cache.clear()
         self.client.post(
-            reverse('account_login'), {'login': 'try1@example.com', 'password': self.password}
+            reverse('account_login'), {'login': f'try{number}@example.com', 'password': self.password}
         )
         self.assertContains(self.client.get(self.verify_url), 'value="change"')
 
@@ -676,6 +797,37 @@ class LineSignupTests(TestCase):
         # 之後按 LINE 直接登入，不再要求驗證
         response = self.log_in_with_line(complete_login, self.client_class())
         self.assertRedirects(response, reverse('onboarding'))
+
+    def sign_up_with_registered_email(self, complete_login):
+        user = get_user_model().objects.create_user(username='taken', email='taken@example.com')
+        EmailAddress.objects.create(user=user, email=user.email, verified=True, primary=True)
+        self.log_in_with_line(complete_login)
+        self.assertRedirects(self.client.post(self.signup_url, {'email': user.email}), self.verify_url)
+        self.assertEqual(mail.outbox[-1].subject, '這個信箱已經註冊過課表維護系統')
+
+    def test_registered_email_can_be_changed(self, complete_login, _):
+        self.sign_up_with_registered_email(complete_login)
+        self.assertContains(self.client.get(self.verify_url), 'value="change"')
+        response = self.client.post(self.verify_url, {'action': 'change', 'email': self.email})
+        self.assertRedirects(response, self.verify_url)
+        self.assertEqual(mail.outbox[-1].to, [self.email])
+        response = self.client.post(self.verify_url, {'code': self.sent_code()})
+        self.assertRedirects(response, reverse('onboarding'))
+        user = SocialAccount.objects.get(uid='U123').user
+        self.assertEqual(user.email, self.email)
+        self.assertFalse(user.has_usable_password())
+
+        response = self.log_in_with_line(complete_login, self.client_class())
+        self.assertRedirects(response, reverse('onboarding'))
+
+    def test_line_account_finished_in_another_browser_is_not_duplicated(self, complete_login, _):
+        self.sign_up_with_registered_email(complete_login)
+        other = self.client_class()
+        self.log_in_with_line(complete_login, other)
+        other.post(self.signup_url, {'email': self.email})
+        response = self.client.post(self.verify_url, {'action': 'change', 'email': 'another@example.com'})
+        self.assertRedirects(response, reverse('account_login'))
+        self.assertEqual(SocialAccount.objects.count(), 1)
 
     def test_double_submit_shows_styled_page_and_line_login_recovers(self, complete_login, _):
         other = self.client_class()

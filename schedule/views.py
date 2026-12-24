@@ -1,7 +1,17 @@
 from datetime import datetime, timedelta
 
+from allauth.account import app_settings as account_settings
+from allauth.account.adapter import get_adapter as get_account_adapter
+from allauth.account.internal.flows.email_verification_by_code import (
+    EMAIL_VERIFICATION_CODE_SESSION_KEY,
+)
+from allauth.account.internal.flows.signup import complete_signup
+from allauth.account.utils import setup_user_email, user_email
 from allauth.account.views import ConfirmEmailVerificationCodeView
 from allauth.core import ratelimit
+from allauth.socialaccount.adapter import get_adapter as get_social_adapter
+from allauth.socialaccount.internal.flows.signup import complete_social_signup
+from allauth.socialaccount.models import SocialAccount, SocialLogin
 from django.contrib import messages
 from django.contrib.auth import logout
 from django.contrib.auth.decorators import login_required
@@ -10,6 +20,7 @@ from django.db.models import Q
 from django.http import Http404, JsonResponse
 from django.shortcuts import redirect, render
 from django.utils import timezone
+from django.utils.functional import cached_property
 
 from .forms import DeleteAccountForm, OnboardingForm
 from .models import ClassGroup, Course, CourseOverride, Period, Profile, Slot, Teacher, Weekday
@@ -26,6 +37,85 @@ BREAK_MINUTES = 60
 
 
 class EmailCodeView(ConfirmEmailVerificationCodeView):
+    @property
+    def _change_limit_reached(self):
+        return self._process.is_change_quota_reached(account_settings.EMAIL_VERIFICATION_MAX_CHANGE_COUNT)
+
+    @property
+    def _can_change_email(self):
+        # allauth 在信箱已經註冊過、或帳號以前登入過時都不給改，會讓人卡在這一頁，
+        # 也看得出信箱有沒有註冊過。這裡只擋住已經有驗證過的信箱的帳號
+        if self.request.user.is_authenticated or self._change_limit_reached:
+            return False
+        user = self._process.user
+        return not user or not user.emailaddress_set.filter(verified=True).exists()
+
+    @cached_property
+    def _action(self):
+        if self.request.POST.get('action') == 'change':
+            return 'change' if self._can_change_email else 'verify'
+        return super()._action
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        if self._action == 'change':
+            kwargs.update(user=self._process.user, email=self._process.email)
+        return kwargs
+
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(**kwargs) | {
+            'can_change': self._can_change_email,
+            'change_limit_reached': self._change_limit_reached,
+        }
+
+    def _change_form_valid(self, form):
+        user = self._process.user
+        if form.account_already_exists:
+            return super()._change_form_valid(form)
+        if not user:
+            return self._sign_up_with(form.cleaned_data['email'])
+        with transaction.atomic():
+            user.emailaddress_set.filter(verified=False).delete()
+            return super()._change_form_valid(form)
+
+    def _sign_up_with(self, email):
+        """原本的信箱已經註冊過，所以還沒有帳號；用新信箱完成剛才的註冊。"""
+        request = self.request
+        signup = self._process.state.get('signup')
+        change_count = self._process.state['change_count'] + 1
+        self._process.abort()
+        if not signup:
+            messages.info(request, '請用新的信箱重新註冊')
+            return redirect('account_signup')
+
+        if 'sociallogin' in signup:
+            sociallogin = SocialLogin.deserialize(signup['sociallogin'])
+            account = sociallogin.account
+            if SocialAccount.objects.filter(provider=account.provider, uid=account.uid).exists():
+                messages.info(request, '這個 LINE 帳號已經註冊過，請直接用 LINE 登入')
+                return redirect('account_login')
+            user_email(sociallogin.user, email)
+            with transaction.atomic():
+                get_social_adapter().save_user(request, sociallogin)
+            response = complete_social_signup(request, sociallogin)
+        else:
+            adapter = get_account_adapter()
+            user = adapter.new_user(request)
+            user_email(user, email)
+            user.password = signup['password']
+            adapter.populate_username(request, user)
+            with transaction.atomic():
+                user.save()
+                setup_user_email(request, user, [])
+            response = complete_signup(request, user=user)
+
+        # 沿用原本的次數，不然換信箱的上限會重新計算
+        state = request.session.get(EMAIL_VERIFICATION_CODE_SESSION_KEY)
+        if state:
+            state['change_count'] = change_count
+            request.session.modified = True
+        return response
+
     # allauth 65.21.0 漏寫這個方法，更改信箱時格式不正確會變成 500
     def _change_form_invalid(self, form):
         return self.render_to_response(self.get_context_data(form=form))

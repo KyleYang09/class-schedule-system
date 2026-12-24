@@ -10,7 +10,7 @@
 
   {% if can_change %}
     <details class="auth-change"{% if change_form.errors %} open{% endif %}>
-      <summary>信箱打錯了？更改信箱</summary>
+      <summary>信箱不對？更改信箱</summary>
       <form class="auth-form" method="post" action="{% url 'account_email_verification_sent' %}" data-pending="寄送中…" novalidate>
         {% csrf_token %}
         <input type="hidden" name="action" value="change">
@@ -19,6 +19,8 @@
         <button type="submit" class="btn btn--quiet auth-form__submit">寄到新信箱</button>
       </form>
     </details>
+  {% elif change_limit_reached %}
+    <p class="auth-email-label">更改信箱的次數已用完，請返回登入後再試。</p>
   {% endif %}
 
   <form class="auth-form" method="post" action="{% url 'account_email_verification_sent' %}" data-pending="驗證中…" novalidate>
@@ -32,7 +34,7 @@
     <h2>沒有收到信？</h2>
     <ul>
       <li>先檢查垃圾郵件匣，信件可能稍有延遲</li>
-      <li>如果信裡說這個信箱已經註冊過，請改用信箱和密碼登入</li>
+      {% if not user.is_authenticated %}<li>如果信裡說這個信箱已經註冊過，請返回登入，或更改成別的信箱</li>{% endif %}
       <li>重新寄送後，請使用最新一封信裡的驗證碼</li>
       <li>驗證碼輸入錯誤 3 次就會失效，重新登入可再取得一組</li>
     </ul>
